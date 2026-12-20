@@ -138,9 +138,14 @@ thread_local! {
 
 /// A timer of an open editor: fit the webview again if the host's window has changed.
 unsafe extern "system" fn on_timer(_hwnd: HWND, _message: u32, timer: usize, _time: u32) {
+    // called by Windows, through C: a panic can't unwind out of here and would end the host
+    let _ = std::panic::catch_unwind(|| fit_from_timer(timer));
+}
+
+fn fit_from_timer(timer: usize) {
     // decided with the list borrowed, done without: wry may pump messages, and so run this again
-    let due = FOLLOWING.with(|following| {
-        let mut following = following.borrow_mut();
+    let due = FOLLOWING.try_with(|following| {
+        let mut following = following.try_borrow_mut().ok()?;
         let f = following.iter_mut().find(|f| f.timer == timer)?;
         let scale = f32::from_bits(f.scale.load(Ordering::Relaxed)) as f64;
         let now = (view_size(f.view, scale), monitor_dpi(f.view));
@@ -150,7 +155,7 @@ unsafe extern "system" fn on_timer(_hwnd: HWND, _message: u32, timer: usize, _ti
         f.fitted = now;
         Some((f.webview.clone(), f.view, now.0, scale))
     });
-    let Some((webview, view, size, scale)) = due else { return };
+    let Ok(Some((webview, view, size, scale))) = due else { return };
     let Some(cell) = webview.upgrade() else { return };
     let Ok(webview) = cell.try_borrow() else { return };
     if let Some(webview) = webview.as_ref() {
@@ -173,8 +178,19 @@ impl Keep {
         // SAFETY: a thread timer with a callback, on the GUI thread the host pumps messages on
         let timer = unsafe { SetTimer(null_mut(), 0, FOLLOW_EVERY_MS, Some(on_timer)) };
         if timer != 0 {
-            FOLLOWING.with(|following| following.borrow_mut().push(Following { timer, view, scale, webview, fitted: ((0, 0), 0) }));
-            self.timer = timer;
+            let added = FOLLOWING.try_with(|following| match following.try_borrow_mut() {
+                Ok(mut following) => {
+                    following.push(Following { timer, view, scale, webview, fitted: ((0, 0), 0) });
+                    true
+                }
+                Err(_) => false,
+            });
+            if added == Ok(true) {
+                self.timer = timer;
+            } else {
+                // SAFETY: the timer just set, on this thread
+                unsafe { KillTimer(null_mut(), timer) };
+            }
         }
         self
     }
@@ -186,7 +202,12 @@ impl Drop for Keep {
             // SAFETY: our own timer, killed on the thread that set it
             unsafe { KillTimer(null_mut(), self.timer) };
             let timer = self.timer;
-            FOLLOWING.with(|following| following.borrow_mut().retain(|f| f.timer != timer));
+            // try_: the editor may close while its thread is ending, after thread-locals are gone
+            let _ = FOLLOWING.try_with(|following| {
+                if let Ok(mut following) = following.try_borrow_mut() {
+                    following.retain(|f| f.timer != timer);
+                }
+            });
         }
     }
 }

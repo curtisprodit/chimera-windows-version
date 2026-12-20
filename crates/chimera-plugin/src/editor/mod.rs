@@ -8,6 +8,7 @@
 //! - Commands go the other way through `window.ipc.postMessage` (JSON).
 //! - Both handlers run on the host's GUI thread.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
@@ -19,7 +20,7 @@ use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::http::{Request, Response};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
-use crate::bridge::{Bridge, EditAction, GripAction, GuiHost, ParamHost, WINDOW_DEFAULT, WINDOW_MAX, WINDOW_MIN};
+use crate::bridge::{Bridge, EditAction, GripAction, GuiHost, ParamHost, Reply, WINDOW_DEFAULT, WINDOW_MAX, WINDOW_MIN};
 use crate::core::Shared;
 use crate::ChimeraParams;
 
@@ -178,12 +179,26 @@ impl ParamHost for WindowHost {
 fn build(view: platform::View, size: (u32, u32), bridge: &Arc<Bridge>, context: Option<&mut WebContext>) -> Option<WebView> {
     let (width, height) = size;
     let serving = bridge.clone();
+    // Both handlers run inside WebView2's or WebKit's callbacks, through C: a panic there can't
+    // unwind and would take the host down with it, so each is caught and answered as a failure.
     let protocol = move |_id: wry::WebViewId, req: Request<Vec<u8>>| {
-        let reply = serving.request(req.uri().path());
-        Response::builder().status(reply.status).header("Content-Type", reply.mime).header("Cache-Control", "no-store").body(reply.body).unwrap()
+        let reply = catch_unwind(AssertUnwindSafe(|| serving.request(req.uri().path()))).unwrap_or_else(|_| {
+            nih_error!("CHIMERA: serving {} failed", req.uri().path());
+            Reply { status: 500, mime: "text/plain; charset=utf-8", body: Cow::Borrowed(b"failed") }
+        });
+        Response::builder()
+            .status(reply.status)
+            .header("Content-Type", reply.mime)
+            .header("Cache-Control", "no-store")
+            .body(reply.body)
+            .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
     };
     let commands = bridge.clone();
-    let ipc = move |req: Request<String>| commands.command(req.body());
+    let ipc = move |req: Request<String>| {
+        if catch_unwind(AssertUnwindSafe(|| commands.command(req.body()))).is_err() {
+            nih_error!("CHIMERA: a command from the page failed");
+        }
+    };
 
     let built = catch_unwind(AssertUnwindSafe(|| {
         let builder = match context {
