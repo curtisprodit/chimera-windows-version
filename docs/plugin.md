@@ -196,6 +196,13 @@ change the sound either, so whether the window is open makes no difference; a te
   then it matches an engine that never rests bit for bit. After a rest the next note meets the voice
   in another state of its noise, which is inaudible, as after `reset`. `Core::set_resting(false)`
   turns it off.
+- **CPU, at full quality.** Bit-identical changes (the goldens stand), timed through `Core` at
+  48 kHz with a melody, against the engine before them: Sing 19% -> ~14% of a core, Speak 20% ->
+  ~14.5%, Beatbox 20% -> ~15%, a held vowel 17% -> 7.8%. From: `AirwayNetwork::step` borrowing its
+  arrays as slices, a held pose reusing its geometry and series coefficients within a block
+  (`geom_static`, `tests/held_pose.rs` compares with it off), `HumanAirway::commit` reusing the last
+  articulation's geometry, and `project_on` skipping `hypot` for segments that can't be nearest.
+  Measured and dropped: target-cpu=x86-64-v3, skipping per-node work by comparing bits each step.
 - **Low CPU** (`Settings::low_cpu`, the Low CPU chip in the top bar): the airway at
   `low_cpu_oversample_for`, 1× at 44.1 and 48 kHz instead of 2×, so about half the work while it
   sounds (`chimera` bench: 10.0 % of a core against 21.7 % at 48 kHz). That's under the 60 kHz the

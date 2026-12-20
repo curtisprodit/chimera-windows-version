@@ -1425,6 +1425,12 @@ struct Projection {
 /// Project a point onto a polyline: arc position, distance, and the side (cross<0 = airway side).
 fn project_on(pl: &Polyline, cum: &[f64], px: f64, py: f64) -> Projection {
     let mut best = f64::INFINITY;
+    // the best's squared distance, to skip `hypot` (libm's, exact but slow: a quarter of the
+    // geometry while singing) for a segment that can't be nearer. d2 and best2 are each within ~2
+    // ulp of the true squares and hypot within ~1 ulp of the true distance, so d2 > best2·(1+1e-9)
+    // means hypot(d) > best, which `d < best` would reject: the same segment wins, with the same
+    // bits. Below 1e-200 the squares lose precision to underflow, so there it always computes.
+    let mut best2 = f64::INFINITY;
     let (mut bs, mut bx, mut by, mut sign, mut bseg) = (0.0, 0.0, 0.0, 1.0, 0usize);
     for i in 0..pl.xs.len().saturating_sub(1) {
         let (ax, ay) = (pl.xs[i], pl.ys[i]);
@@ -1442,9 +1448,15 @@ fn project_on(pl: &Polyline, cum: &[f64], px: f64, py: f64) -> Projection {
             t
         };
         let (qx, qy) = (ax + ex * t, ay + ey * t);
-        let d = hypot(px - qx, py - qy);
+        let (dx, dy) = (px - qx, py - qy);
+        let d2 = dx * dx + dy * dy;
+        if best2 > 1e-200 && d2 > best2 * (1.0 + 1e-9) {
+            continue;
+        }
+        let d = hypot(dx, dy);
         if d < best {
             best = d;
+            best2 = d2;
             bs = cum[i] + t * sqrt(l2);
             bx = qx;
             by = qy;
