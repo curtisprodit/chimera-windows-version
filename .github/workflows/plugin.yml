@@ -165,11 +165,14 @@ jobs:
       - name: Test, build, install, validate, and play it in REAPER
         run: crates/chimera-plugin/windows/ci.sh
 
+      # even when a later check fails, so the build can be tried by hand; a release still needs
+      # every check to pass (the release job needs this job)
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: release-windows
           path: out/release/CHIMERA-windows.zip
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
         if: always()
