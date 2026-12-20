@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/chimera", "crates/chimera-wasm", "crates/chimera-cli", "crates/chimera-plugin"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.2.3"
@@ -25,3 +26,8 @@ opt-level = 1
 
 [profile.test]
 opt-level = 3
+
+# nih-plug at the same rev, with FL Studio's overlapping calls waited out instead of panicking
+# (vendor/nih_plug/CHIMERA.md says what changed)
+[patch."https://github.com/robbert-vdh/nih-plug.git"]
+nih_plug = { path = "vendor/nih_plug" }

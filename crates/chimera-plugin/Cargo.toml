@@ -33,3 +33,7 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
+
+[dev-dependencies]
+# the same clap-sys nih-plug uses, for tests that drive the plugin through its CLAP ABI
+clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
