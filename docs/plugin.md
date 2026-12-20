@@ -56,6 +56,15 @@ another scale for the editor (100 % on a 150 % monitor), so the zoom also undoes
 there, which the navigation handler allows. The screen that the window has to fit is the pointer's,
 because the host asks the size before there's a window.
 
+The page's polls aren't the only thing that keeps the webview fitted to the host's window on Windows:
+a page that doesn't draw doesn't poll. FL Studio's CLAP host showed a blank editor where its VST3 host
+(through clap-wrapper) didn't, which fits a window attached before the host had sized it: filling a
+window of no size left a webview of no size, and nothing grew it again. So `follow` keeps the size the
+editor asked for until the window has one, and a thread timer (`SetTimer`, every 100 ms, killed with
+the editor) fits it again whenever the window changes. Not yet confirmed in FL Studio. nih-plug's
+CLAP `gui.show` also answers false, which a host could read as a failure; changing that needs a fork
+of nih-plug.
+
 ## Linux
 
 The editor is the page in the user's web browser. Opening the plugin's window in the DAW starts a
@@ -181,6 +190,13 @@ change the sound either, so whether the window is open makes no difference; a te
   then it matches an engine that never rests bit for bit. After a rest the next note meets the voice
   in another state of its noise, which is inaudible, as after `reset`. `Core::set_resting(false)`
   turns it off.
+- **Low CPU** (`Settings::low_cpu`, the Low CPU chip in the top bar): the airway at
+  `low_cpu_oversample_for`, 1× at 44.1 and 48 kHz instead of 2×, so about half the work while it
+  sounds (`chimera` bench: 10.0 % of a core against 21.7 % at 48 kHz). That's under the 60 kHz the
+  engine otherwise keeps to, so `tests/core.rs` runs every body, at both rates, through Sing, Beatbox
+  and Play: all finite, and Sing within 0.7 dB of the full rate's loudness. The top of the spectrum is
+  duller. Switching sends a new voice, as a body change does; a project saves it, and one from before
+  it loads at the full rate.
 - **Flush-to-zero.** nih-plug turns it on around `process`, which `docs/rust-engine.md` forbids for
   the sake of identity with the browser. A plugin has nothing to be identical to, so the plugin
   accepts it: a test renders with it on and checks the voice stays stable and close to the same.

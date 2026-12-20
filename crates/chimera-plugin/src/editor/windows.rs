@@ -5,15 +5,17 @@ use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
 use std::num::NonZeroIsize;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::ptr::null_mut;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use nih_plug::prelude::ParentWindowHandle;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, KillTimer, SetTimer};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebContext, WebView};
 
@@ -22,6 +24,9 @@ use crate::bridge::{Bridge, EditAction, page_zoom};
 
 /// The host passes its scale on, and sizes to it are physical.
 pub const HOST_SCALES: bool = true;
+
+/// How often the open editor looks at the host's window (ms): see [`Keep::following`].
+const FOLLOW_EVERY_MS: u32 = 100;
 
 /// The host's window.
 pub type View = NonZeroIsize;
@@ -100,15 +105,91 @@ pub fn monitor_dpi(view: View) -> u32 {
 /// its parent by itself, so it fills the window here, in physical pixels. It scales the page by the
 /// monitor's DPI, and the host may have chosen another scale for the editor (100 % on a 150 % monitor,
 /// say), so the zoom undoes the difference as well as fitting the layout.
+///
+/// A host may attach the editor to a window it hasn't sized yet (FL Studio's CLAP host showed a blank
+/// window, its VST3 one through clap-wrapper didn't): filling a window of no size would leave a
+/// webview of no size, which never draws, so never polls, so never grows. Then it takes `size`, the
+/// size the editor asked for, until the window has one of its own.
 pub fn follow(webview: &WebView, view: View, size: (u32, u32), scale: f64) {
-    let (w, h) = client(view);
+    let (w, h) = match client(view) {
+        (w, h) if w > 1 && h > 1 => (w, h),
+        _ => ((size.0 as f64 * scale).round() as u32, (size.1 as f64 * scale).round() as u32),
+    };
+    if w <= 1 || h <= 1 {
+        return;
+    }
     let _ = webview.set_bounds(Rect { position: PhysicalPosition::new(0, 0).into(), size: PhysicalSize::new(w, h).into() });
-    let _ = webview.zoom(page_zoom(size) * scale * 96.0 / monitor_dpi(view) as f64);
+    let _ = webview.zoom(page_zoom(((w as f64 / scale).round() as u32, (h as f64 / scale).round() as u32)) * scale * 96.0 / monitor_dpi(view) as f64);
+}
+
+/// An open editor's timer: the host's window it follows, and what was last fitted to it.
+struct Following {
+    timer: usize,
+    view: View,
+    scale: Arc<AtomicU32>,
+    webview: Weak<RefCell<Option<WebView>>>,
+    fitted: ((u32, u32), u32),
+}
+
+thread_local! {
+    /// The open editors' timers, on the host's GUI thread, where the timers fire.
+    static FOLLOWING: RefCell<Vec<Following>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A timer of an open editor: fit the webview again if the host's window has changed.
+unsafe extern "system" fn on_timer(_hwnd: HWND, _message: u32, timer: usize, _time: u32) {
+    // decided with the list borrowed, done without: wry may pump messages, and so run this again
+    let due = FOLLOWING.with(|following| {
+        let mut following = following.borrow_mut();
+        let f = following.iter_mut().find(|f| f.timer == timer)?;
+        let scale = f32::from_bits(f.scale.load(Ordering::Relaxed)) as f64;
+        let now = (view_size(f.view, scale), monitor_dpi(f.view));
+        if now == f.fitted || now.0.0 <= 1 || now.0.1 <= 1 {
+            return None;
+        }
+        f.fitted = now;
+        Some((f.webview.clone(), f.view, now.0, scale))
+    });
+    let Some((webview, view, size, scale)) = due else { return };
+    let Some(cell) = webview.upgrade() else { return };
+    let Ok(webview) = cell.try_borrow() else { return };
+    if let Some(webview) = webview.as_ref() {
+        follow(webview, view, size, scale);
+    }
 }
 
 /// What the open editor holds on to here: the webview's context, which says where WebView2 keeps its
-/// data. By default that's beside the host's executable, which a host in Program Files can't write to.
-pub struct Keep(#[allow(dead_code)] WebContext);
+/// data (by default that's beside the host's executable, which a host in Program Files can't write
+/// to), and the timer that keeps it fitted to the host's window.
+pub struct Keep {
+    _context: WebContext,
+    timer: usize,
+}
+
+impl Keep {
+    /// Fit the webview to the host's window from a timer as well as from the page's polls, which stop
+    /// whenever the page doesn't draw.
+    pub fn following(mut self, view: View, scale: Arc<AtomicU32>, webview: Weak<RefCell<Option<WebView>>>) -> Keep {
+        // SAFETY: a thread timer with a callback, on the GUI thread the host pumps messages on
+        let timer = unsafe { SetTimer(null_mut(), 0, FOLLOW_EVERY_MS, Some(on_timer)) };
+        if timer != 0 {
+            FOLLOWING.with(|following| following.borrow_mut().push(Following { timer, view, scale, webview, fitted: ((0, 0), 0) }));
+            self.timer = timer;
+        }
+        self
+    }
+}
+
+impl Drop for Keep {
+    fn drop(&mut self) {
+        if self.timer != 0 {
+            // SAFETY: our own timer, killed on the thread that set it
+            unsafe { KillTimer(null_mut(), self.timer) };
+            let timer = self.timer;
+            FOLLOWING.with(|following| following.borrow_mut().retain(|f| f.timer != timer));
+        }
+    }
+}
 
 pub fn open(view: View, size: (u32, u32), scale: f64, bridge: Arc<Bridge>, webview: Rc<RefCell<Option<WebView>>>) -> Keep {
     let folder = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("CHIMERA").join("WebView2"));
@@ -119,5 +200,5 @@ pub fn open(view: View, size: (u32, u32), scale: f64, bridge: Arc<Bridge>, webvi
         follow(built, view, size, scale);
     }
     *webview.borrow_mut() = built;
-    Keep(context)
+    Keep { _context: context, timer: 0 }
 }

@@ -244,6 +244,8 @@ impl Editor for WebEditor {
         let host = WindowHost { host: GuiHost::new(self.params.clone(), context), params: self.params.clone(), view, scale: self.scale.clone(), webview: Rc::downgrade(&webview), drag: Mutex::new(None), zoomed_for: Mutex::new((size, platform::monitor_dpi(view))), settling: Mutex::new(0) };
         let bridge = Arc::new(Bridge::new(self.params.clone(), self.shared.clone(), Box::new(host)));
         let keep = platform::open(view, size, scale_of(&self.scale), bridge.clone(), webview.clone());
+        #[cfg(target_os = "windows")]
+        let keep = keep.following(view, self.scale.clone(), Rc::downgrade(&webview));
         Box::new(Open { bridge, _webview: webview, _keep: keep })
     }
 
