@@ -843,53 +843,61 @@ impl AirwayNetwork {
             self.spill.fill(0.0);
         }
         {
-            let area = &mut self.area;
-            let amin = &mut self.amin;
-            let dx = &mut self.dx;
-            let inj = &mut self.spill; // the per-node raw injection accumulator
+            // every array the loop touches, borrowed once as a slice: through `self` each access
+            // reloaded the Vec's pointer and length (a store might have changed them, as far as the
+            // compiler could tell) and checked the index again
+            let area = &mut self.area[..n];
+            let amin = &mut self.amin[..n];
+            let dx = &mut self.dx[..n];
+            let inj = &mut self.spill[..n]; // the per-node raw injection accumulator
+            let (area_step, amin_step, dx_step) = (&self.area_step[..n], &self.amin_step[..n], &self.dx_step[..n]);
+            let (inv_a, inv_amin, sqrt_a, half_l, half_r) = (&mut self.inv_a[..n], &mut self.inv_amin[..n], &mut self.sqrt_a[..n], &mut self.half_l[..n], &mut self.half_r[..n]);
+            let (wall_perim, visc_f, vol) = (&self.wall_perim[..n], &self.visc_f[..n], &mut self.vol[..n]);
+            let (inv_lsum, flow_sum, ext_flow) = (&mut self.inv_lsum[..n], &mut self.flow_sum[..n], &mut self.ext_flow[..n]);
+            let (nbr_start, nbr_list, amin_target) = (&self.nbr_start[..], &self.nbr_list[..], &self.amin_target[..n]);
             for k in 0..n {
-                let mut a = area[k] + self.area_step[k];
+                let mut a = area[k] + area_step[k];
                 if a < 0.0 {
                     a = 0.0;
                 }
                 area[k] = a;
-                let mut am = amin[k] + self.amin_step[k];
+                let mut am = amin[k] + amin_step[k];
                 if am < 0.0 {
                     am = 0.0;
                 }
                 let amk = if am > a { a } else { am };
                 amin[k] = amk;
-                dx[k] += self.dx_step[k];
+                dx[k] += dx_step[k];
                 let d = dx[k];
                 let ia = 1.0 / (if a > 1e-6 { a } else { 1e-6 });
-                self.inv_a[k] = ia;
-                self.inv_amin[k] = 1.0 / (if amk > 1e-6 { amk } else { 1e-6 });
+                inv_a[k] = ia;
+                inv_amin[k] = 1.0 / (if amk > 1e-6 { amk } else { 1e-6 });
                 let sa = sqrt(a);
-                self.sqrt_a[k] = sa;
-                self.half_l[k] = d * ia;
-                self.half_r[k] = self.wall_perim[k] * d * sa * ia * ia * self.visc_f[k];
+                sqrt_a[k] = sa;
+                half_l[k] = d * ia;
+                half_r[k] = wall_perim[k] * d * sa * ia * ia * visc_f[k];
                 let v = (if a > min_a { a } else { min_a }) * d;
                 if vol_on {
-                    let raw = -(v - self.vol[k]) * inv_t;
+                    let raw = -(v - vol[k]) * inv_t;
                     let ae = if amin[k] < a { amin[k] } else { a }; // a node sealed at its minimum cannot hold air either
                     if raw != 0.0 && ae < sq {
                         let tt = ae / sq;
                         let keep = tt * tt * (3.0 - 2.0 * tt);
                         inj[k] += raw * keep;
                         let sp = raw * (1.0 - keep);
-                        let (s0, s1) = (self.nbr_start[k], self.nbr_start[k + 1]);
+                        let (s0, s1) = (nbr_start[k], nbr_start[k + 1]);
                         let mut n_open = 0usize;
                         for e in s0..s1 {
-                            let m = self.nbr_list[e];
-                            if js_min(area[m], amin[m]) >= sq || self.amin_target[m] >= sq {
+                            let m = nbr_list[e];
+                            if js_min(area[m], amin[m]) >= sq || amin_target[m] >= sq {
                                 n_open += 1;
                             }
                         }
                         if n_open > 0 {
                             let share = sp / n_open as f64;
                             for e in s0..s1 {
-                                let m = self.nbr_list[e];
-                                if js_min(area[m], amin[m]) >= sq || self.amin_target[m] >= sq {
+                                let m = nbr_list[e];
+                                if js_min(area[m], amin[m]) >= sq || amin_target[m] >= sq {
                                     inj[m] += share;
                                 }
                             }
@@ -898,19 +906,20 @@ impl AirwayNetwork {
                         inj[k] += raw;
                     }
                 }
-                self.vol[k] = v;
-                self.inv_lsum[k] = 0.0;
-                self.flow_sum[k] = self.ext_flow[k];
-                self.ext_flow[k] = 0.0;
+                vol[k] = v;
+                inv_lsum[k] = 0.0;
+                flow_sum[k] = ext_flow[k];
+                ext_flow[k] = 0.0;
             }
         }
         if vol_on {
             let c = self.vol_lp_coef;
+            let (vol_src1, vol_src2, spill, flow_sum) = (&mut self.vol_src1[..n], &mut self.vol_src2[..n], &self.spill[..n], &mut self.flow_sum[..n]);
             for k in 0..n {
-                self.vol_src1[k] += c * (self.spill[k] - self.vol_src1[k]);
-                let s1 = self.vol_src1[k];
-                self.vol_src2[k] += c * (s1 - self.vol_src2[k]);
-                self.flow_sum[k] += self.vol_src2[k];
+                vol_src1[k] += c * (spill[k] - vol_src1[k]);
+                let s1 = vol_src1[k];
+                vol_src2[k] += c * (s1 - vol_src2[k]);
+                flow_sum[k] += vol_src2[k];
             }
         }
 
@@ -1052,97 +1061,106 @@ impl AirwayNetwork {
 
         // 4) walls (velocity at half step from p(n), displacement integrates)
         let mut wall_rad_sum = 0.0;
-        for k in 0..n {
-            if !self.has_wall[k] {
-                continue;
+        {
+            let (has_wall, wall_m, wall_r, wall_k, wall_rad, wall_perim) = (&self.has_wall[..n], &self.wall_m[..n], &self.wall_r[..n], &self.wall_k[..n], &self.wall_rad[..n], &self.wall_perim[..n]);
+            let (wall_v, wall_y, wall_u, flow_sum) = (&mut self.wall_v[..n], &mut self.wall_y[..n], &mut self.wall_u[..n], &mut self.flow_sum[..n]);
+            let (p, area, sqrt_a, dx) = (&self.p[..n], &self.area[..n], &self.sqrt_a[..n], &self.dx[..n]);
+            for k in 0..n {
+                if !has_wall[k] {
+                    continue;
+                }
+                let m = wall_m[k];
+                let r = wall_r[k];
+                let v = ((m * inv_t - 0.5 * r) * wall_v[k] + p[k] - wall_k[k] * wall_y[k]) / (m * inv_t + 0.5 * r);
+                wall_v[k] = v;
+                wall_y[k] += t * v;
+                let sa = if area[k] > min_a { sqrt_a[k] } else { sqrt(min_a) };
+                let uw = wall_perim[k] * sa * dx[k] * v;
+                wall_u[k] = uw;
+                flow_sum[k] -= uw;
+                wall_rad_sum += uw * wall_rad[k];
             }
-            let m = self.wall_m[k];
-            let r = self.wall_r[k];
-            let v = ((m * inv_t - 0.5 * r) * self.wall_v[k] + self.p[k] - self.wall_k[k] * self.wall_y[k]) / (m * inv_t + 0.5 * r);
-            self.wall_v[k] = v;
-            self.wall_y[k] += t * v;
-            let sa = if self.area[k] > min_a { self.sqrt_a[k] } else { sqrt(min_a) };
-            let uw = self.wall_perim[k] * sa * self.dx[k] * v;
-            self.wall_u[k] = uw;
-            self.flow_sum[k] -= uw;
-            wall_rad_sum += uw * self.wall_rad[k];
         }
 
         // 5) nodes (radiation loads handled semi-implicitly)
         let t2 = t * t;
         let mut rad_total = wall_rad_sum;
         let cl = self.closed_area;
+        let junction_floor = self.enable_junction_floor;
+        let (fixed, area, amin, rad_of, vol, is_junction, inv_lsum, flow_sum) = (&self.fixed[..n], &self.area[..n], &self.amin[..n], &self.rad_of[..n], &self.vol[..n], &self.is_junction[..n], &self.inv_lsum[..n], &self.flow_sum[..n]);
+        let (p, nbr_start, nbr_list) = (&mut self.p[..n], &self.nbr_start[..], &self.nbr_list[..]);
+        let (rad_ul, rad_u, rad_l_prev) = (&mut self.rad_ul[..], &mut self.rad_u[..], &mut self.rad_l_prev[..]);
         for k in 0..n {
-            if self.fixed[k] {
+            if fixed[k] {
                 continue;
             }
             // sealed if the cell itself, or its narrowest point, is closed (then all its series
             // branches are closed too, and compressing its remaining volume would trap pressure)
-            if self.area[k] < cl || self.amin[k] < cl {
-                let rr = self.rad_of[k];
+            if area[k] < cl || amin[k] < cl {
+                let rr = rad_of[k];
                 if rr >= 0 {
                     // sealed aperture: its outer face is the atmosphere, so it relaxes to 0 (tracking the
                     // pressurised cavity behind would discharge as a radiated spike on reopening)
-                    self.p[k] *= 0.98;
+                    p[k] *= 0.98;
                 } else {
                     // sealed interior cell (tissue contact): no air of its own; follow open neighbours
                     let mut sum = 0.0;
                     let mut cnt = 0usize;
-                    for e in self.nbr_start[k]..self.nbr_start[k + 1] {
-                        let m = self.nbr_list[e];
-                        if self.area[m] >= cl && self.amin[m] >= cl {
-                            sum += self.p[m];
+                    for e in nbr_start[k]..nbr_start[k + 1] {
+                        let m = nbr_list[e];
+                        if area[m] >= cl && amin[m] >= cl {
+                            sum += p[m];
                             cnt += 1;
                         }
                     }
                     if cnt > 0 {
-                        self.p[k] += 0.02 * (sum / cnt as f64 - self.p[k]);
+                        p[k] += 0.02 * (sum / cnt as f64 - p[k]);
                     }
                 }
                 if rr >= 0 {
                     let rr = rr as usize;
                     // sealed aperture: let the radiated flow die away smoothly (no derivative step)
-                    self.rad_ul[rr] *= 0.995;
-                    self.rad_u[rr] = self.rad_ul[rr];
-                    rad_total += self.rad_ul[rr];
+                    rad_ul[rr] *= 0.995;
+                    rad_u[rr] = rad_ul[rr];
+                    rad_total += rad_ul[rr];
                 }
                 continue;
             }
-            let mut c = self.vol[k] / RHO_C2;
+            let mut c = vol[k] / RHO_C2;
             // junction stability: local breathing mode ω² ≈ ΣL⁻¹/C must satisfy T²ω² ≤ 2.4
-            if self.is_junction[k] && self.enable_junction_floor {
-                let c_min = (t2 * self.inv_lsum[k]) / 2.4;
+            if is_junction[k] && junction_floor {
+                let c_min = (t2 * inv_lsum[k]) / 2.4;
                 if c < c_min {
                     c = c_min;
                 }
             }
-            let r = self.rad_of[k];
+            let r = rad_of[k];
             if r < 0 {
-                self.p[k] += (t / c) * self.flow_sum[k];
+                p[k] += (t / c) * flow_sum[k];
             } else {
                 let r = r as usize;
-                let a = if self.area[k] > 1e-4 { self.area[k] } else { 1e-4 };
+                let a = if area[k] > 1e-4 { area[k] } else { 1e-4 };
                 let lr = (8.0 * RHO) / (3.0 * PI * sqrt(PI * a));
                 let rr = (128.0 * RHO * C_SOUND) / (9.0 * PI * PI * a);
-                let p_old = self.p[k];
+                let p_old = p[k];
                 // energy-safe: when the radiation inertance grows (aperture closing) conserve momentum
-                let lp = self.rad_l_prev[r];
-                let mut ul_prev = self.rad_ul[r];
+                let lp = rad_l_prev[r];
+                let mut ul_prev = rad_ul[r];
                 if lp > 0.0 && lr > lp {
                     ul_prev *= lp / lr;
                 }
-                self.rad_l_prev[r] = lr;
+                rad_l_prev[r] = lr;
                 // Crank–Nicolson coupling of the node and its parallel R–L load (A-stable, energy-
                 // conserving for the reactive part): Lr ∝ A^-½ against C ∝ A makes the explicit form
                 // unstable at small apertures. U_L lives at integer steps; the node sees its mean.
                 let h = t / (2.0 * lr);
                 let g = 0.5 / rr;
-                let p_new = (p_old * (c * inv_t - 0.5 * h - g) + self.flow_sum[k] - ul_prev) / (c * inv_t + 0.5 * h + g);
-                self.p[k] = p_new;
+                let p_new = (p_old * (c * inv_t - 0.5 * h - g) + flow_sum[k] - ul_prev) / (c * inv_t + 0.5 * h + g);
+                p[k] = p_new;
                 let ul = ul_prev + h * (p_old + p_new);
-                self.rad_ul[r] = ul;
+                rad_ul[r] = ul;
                 let ur = 0.5 * (ul_prev + ul) + g * (p_new + p_old);
-                self.rad_u[r] = ur;
+                rad_u[r] = ur;
                 rad_total += ur;
             }
         }
