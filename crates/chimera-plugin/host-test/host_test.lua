@@ -255,6 +255,15 @@ local function editor(format)
   local state = state_of(tr, fx, format)
   record({ format = format, case = "editor", answered = answered, pdc = pdc(tr, fx), mode = state:match('\\"mode\\":\\"(%a+)\\"') or "?", opened = opened, window = window_of(state) })
 
+  -- With no audio device open (GitHub's Windows runner: "[audio device closed]"), nothing runs the
+  -- plugin between the click and the bounce, so it can only tell REAPER Beatbox's delay mid-bounce,
+  -- too late for the CLAP to be compensated. A short bounce first runs it, as a sound card would
+  -- have, and REAPER takes the new delay in before the one that's judged.
+  if reaper.Audio_IsRunning() == 0 then
+    pcall(render, format .. "-warm-up", 0.25)
+    sleep(2)
+  end
+
   -- the mode the click chose, with its example pattern, and the editor open
   local good, err = pcall(render, format .. "-clicked", 8.5)
   record({ format = format, case = "clicked", fx_name = name, pdc = pdc(tr, fx), error = good and "" or tostring(err) })
