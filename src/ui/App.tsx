@@ -57,6 +57,13 @@ function TopBar() {
       <div className="brand">
         <span className="wordmark">Chimera</span>
         <span className="tagline">A voice grown from a simulated airway</span>
+        {/* by the wordmark, not the right: the tabs keep their places from the right edge, which the
+            host test clicks (host-test/run.sh, checked by tools/plugin-e2e.ts) */}
+        {inPlugin && started && (
+          <Chip on={lowCpu} onClick={() => setLowCpu(!lowCpu)} title="Simulate the voice at a lighter rate: about half the CPU while it sounds, and a slightly duller top end">
+            Low CPU
+          </Chip>
+        )}
       </div>
       <Segmented<Mode>
         label="Mode"
@@ -91,11 +98,6 @@ function TopBar() {
             Engine load {Math.round(load * 100)} %{light && " · 32 kHz"}
           </span>
         ) : null}
-        {inPlugin && started && (
-          <Chip on={lowCpu} onClick={() => setLowCpu(!lowCpu)} title="Simulate the voice at a lighter rate: about half the CPU while it sounds, and a slightly duller top end">
-            Low CPU
-          </Chip>
-        )}
         {!inPlugin && (
           <a className="plugin-link" href="/plugin/" title="CHIMERA as a CLAP, VST3 and AU plugin for your DAW">
             Plugin

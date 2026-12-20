@@ -166,6 +166,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # 1024x768 left REAPER's editor window partly off the screen; best effort, the test reports the size
+      - name: A bigger screen for the host test
+        continue-on-error: true
+        shell: pwsh
+        run: crates/chimera-plugin/windows/screen.ps1
+
       - name: Test, build, install, validate, and play it in REAPER
         run: crates/chimera-plugin/windows/ci.sh
         env:
