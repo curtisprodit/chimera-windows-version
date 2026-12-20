@@ -1,7 +1,7 @@
 //! The editor on Windows: WebView2 in the host's window. The host sizes windows in physical pixels
 //! and tells the editor its scale, so sizes here are logical and multiplied by it at the edges.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::{size_of, zeroed};
 use std::num::NonZeroIsize;
 use std::path::PathBuf;
@@ -210,14 +210,110 @@ fn fit_from_timer(timer: usize) {
     }
 }
 
+/// How long after the host opens the editor the webview is built (ms): see [`open`].
+const BUILD_AFTER_MS: u32 = 50;
+
+/// Between an editor's opening and its webview's build: shared by the [`Keep`] and the build, so
+/// either can learn the other has gone.
+struct Life {
+    /// the host closed the editor
+    closed: Cell<bool>,
+    /// wry is building the webview, pumping the host's messages meanwhile
+    building: Cell<bool>,
+    /// CHIMERA's window in the host's (see [`container`]), or 0
+    container: isize,
+}
+
+impl Life {
+    /// Destroy CHIMERA's window, if the host hasn't already with its own.
+    fn destroy_container(&self) {
+        if self.container != 0 {
+            // SAFETY: our own window, checked to still exist, on its thread
+            unsafe {
+                let hwnd = self.container as HWND;
+                if IsWindow(hwnd) != 0 {
+                    DestroyWindow(hwnd);
+                }
+            }
+        }
+    }
+}
+
+/// What a deferred build needs.
+struct Pending {
+    timer: usize,
+    view: View,
+    parent: View,
+    size: (u32, u32),
+    scale: f64,
+    bridge: Arc<Bridge>,
+    webview: Rc<RefCell<Option<WebView>>>,
+    context: Rc<RefCell<WebContext>>,
+    life: Rc<Life>,
+}
+
+thread_local! {
+    /// Editors opened but not built yet, on the host's GUI thread.
+    static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The build's timer, called by Windows through C: a panic can't unwind out of here.
+unsafe extern "system" fn on_build_timer(_hwnd: HWND, _message: u32, timer: usize, _time: u32) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_pending(timer)));
+}
+
+fn build_pending(timer: usize) {
+    // SAFETY: our own one-shot timer, on the thread that set it
+    unsafe { KillTimer(null_mut(), timer) };
+    let taken = PENDING.try_with(|pending| {
+        let mut pending = pending.try_borrow_mut().ok()?;
+        let at = pending.iter().position(|p| p.timer == timer)?;
+        Some(pending.remove(at))
+    });
+    let Ok(Some(p)) = taken else { return };
+    build(p);
+}
+
+/// Build a pending editor's webview, unless its window has gone.
+fn build(p: Pending) {
+    // SAFETY: asks whether a window handle still names a window
+    if p.life.closed.get() || unsafe { IsWindow(p.parent.get() as HWND) } == 0 {
+        return;
+    }
+    // wry waits for WebView2 by pumping the host's messages: the host may close the editor meanwhile
+    p.life.building.set(true);
+    let built = match p.context.try_borrow_mut() {
+        Ok(mut context) => super::build(p.parent, p.size, &p.bridge, Some(&mut context)),
+        Err(_) => None,
+    };
+    p.life.building.set(false);
+    // SAFETY: as above
+    let gone = p.life.closed.get() || unsafe { IsWindow(p.parent.get() as HWND) } == 0;
+    if gone {
+        // its window went while it was being built: let it go, then the window it was left to us
+        drop(built);
+        if p.life.closed.get() {
+            p.life.destroy_container();
+        }
+        return;
+    }
+    // wry turned the logical bounds into pixels by the monitor's DPI, not the host's scale
+    if let Some(built) = &built {
+        follow(built, p.view, p.size, p.scale);
+    }
+    if let Ok(mut cell) = p.webview.try_borrow_mut() {
+        *cell = built;
+    }
+}
+
 /// What the open editor holds on to here: the webview's context, which says where WebView2 keeps its
 /// data (by default that's beside the host's executable, which a host in Program Files can't write
-/// to), and the timer that keeps it fitted to the host's window.
+/// to), the timer that keeps it fitted to the host's window, and the webview's build until it's done.
 pub struct Keep {
-    _context: WebContext,
+    _context: Rc<RefCell<WebContext>>,
     timer: usize,
-    /// CHIMERA's window in the host's (see [`container`]), destroyed after the webview
-    container: isize,
+    build_timer: usize,
+    life: Rc<Life>,
 }
 
 impl Keep {
@@ -247,15 +343,22 @@ impl Keep {
 
 impl Drop for Keep {
     fn drop(&mut self) {
-        // the webview is gone by now (`Open` drops it first), with its message to this window
-        if self.container != 0 {
-            // SAFETY: our own window, if the host hasn't destroyed it with its own
-            unsafe {
-                let hwnd = self.container as HWND;
-                if IsWindow(hwnd) != 0 {
-                    DestroyWindow(hwnd);
+        self.life.closed.set(true);
+        if self.build_timer != 0 {
+            // not built yet: it never will be
+            // SAFETY: our own timer, killed on the thread that set it
+            unsafe { KillTimer(null_mut(), self.build_timer) };
+            let timer = self.build_timer;
+            let _ = PENDING.try_with(|pending| {
+                if let Ok(mut pending) = pending.try_borrow_mut() {
+                    pending.retain(|p| p.timer != timer);
                 }
-            }
+            });
+        }
+        // the webview is gone by now (`Open` drops it first), with its message to this window. Mid-build
+        // (the host closed the editor while wry pumped its messages), the build lets it go when it returns.
+        if !self.life.building.get() {
+            self.life.destroy_container();
         }
         if self.timer != 0 {
             // SAFETY: our own timer, killed on the thread that set it
@@ -271,20 +374,49 @@ impl Drop for Keep {
     }
 }
 
+/// Open the editor in the host's window: CHIMERA's own window at once, the webview in it a moment
+/// later, from a timer.
+///
+/// Building a WebView2 waits for it by pumping the thread's messages (webview2-com's wait_with_pump).
+/// Inside the host's call to open the editor, that ran the host's own handlers in the middle of its
+/// opening the editor: FL Studio 2026 crashed later in its own code (executing an address in its
+/// data), on showing CHIMERA, a second click, MIDI dropped on its channel, or moving focus off it.
+/// Plugins on HISE and iPlug2 hit the same in FL Studio, and HISE's way out was this: build after the
+/// host's call has returned. If the host closes the editor before or while it's built, the build
+/// lets it go.
 pub fn open(view: View, size: (u32, u32), scale: f64, bridge: Arc<Bridge>, webview: Rc<RefCell<Option<WebView>>>) -> Keep {
     let folder = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("CHIMERA").join("WebView2"));
-    let mut context = WebContext::new(folder);
+    let context = Rc::new(RefCell::new(WebContext::new(folder)));
     let fill = match client(view) {
         (w, h) if w > 1 && h > 1 => (w, h),
         _ => ((size.0 as f64 * scale).round() as u32, (size.1 as f64 * scale).round() as u32),
     };
     // the webview in CHIMERA's own window; in the host's only if that couldn't be made
     let inner = container(view, fill);
-    let built = super::build(inner.unwrap_or(view), size, &bridge, Some(&mut context));
-    // wry turned the logical bounds into pixels by the monitor's DPI, not the host's scale
-    if let Some(built) = &built {
-        follow(built, view, size, scale);
+    let life = Rc::new(Life { closed: Cell::new(false), building: Cell::new(false), container: inner.map_or(0, |v| v.get()) });
+    // SAFETY: a one-shot thread timer with a callback, on the GUI thread the host pumps messages on
+    let timer = unsafe { SetTimer(null_mut(), 0, BUILD_AFTER_MS, Some(on_build_timer)) };
+    let pending = Pending { timer, view, parent: inner.unwrap_or(view), size, scale, bridge, webview, context: context.clone(), life: life.clone() };
+    // queued for the timer, or handed back if there's no timer or no list to put it in
+    let unqueued = if timer == 0 {
+        Some(pending)
+    } else {
+        let mut slot = Some(pending);
+        let _ = PENDING.try_with(|list| {
+            if let Ok(mut list) = list.try_borrow_mut() {
+                list.extend(slot.take());
+            }
+        });
+        slot
+    };
+    let queued = unqueued.is_none();
+    if let Some(pending) = unqueued {
+        if timer != 0 {
+            // SAFETY: the timer just set, on this thread
+            unsafe { KillTimer(null_mut(), timer) };
+        }
+        // as before the timer: at once, inside the host's call
+        build(pending);
     }
-    *webview.borrow_mut() = built;
-    Keep { _context: context, timer: 0, container: inner.map_or(0, |v| v.get()) }
+    Keep { _context: context, timer: 0, build_timer: if queued { timer } else { 0 }, life }
 }

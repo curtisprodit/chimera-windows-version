@@ -62,6 +62,12 @@ own messages. FL Studio 2026 crashed in its own window code (access violation ex
 in FLEngine_x64.dll's data, no plugin in the call stack) when the editor was shown, MIDI was dropped on
 the channel or its mixer track rerouted; four crash logs, one call path.
 
+The webview is built 50 ms after the host's call to open the editor has returned, from a thread
+timer, not inside it: wry waits for WebView2 by pumping the thread's messages, which ran FL Studio's
+own handlers in the middle of its opening the editor, and FL Studio crashed later in its own code
+(also on a later focus change). HISE and iPlug2 plugins hit the same in FL Studio; HISE also defers
+the build. If the host closes the editor before or during the build, the build lets the webview go.
+
 The page runs at no more than 24 frames a second (`src/ui/frameCap.ts`, from `attachToPlugin`):
 every canvas, the 3D head and the telemetry poll run on requestAnimationFrame, which a 144-360 Hz
 laptop screen fires several times as often as a Mac's, for nothing visible. In FL Studio on an
