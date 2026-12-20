@@ -43,7 +43,11 @@ install_reaper() {
   curl -fsSL -o "$work/reaper-install.exe" "https://www.reaper.fm/files/7.x/reaper${reaper_version}_x64-install.exe"
   echo "$reaper_sha  $work/reaper-install.exe" | sha256sum -c -
   # Git Bash would turn /S into a path, and the installer would wait for someone to click through it
-  MSYS_NO_PATHCONV=1 "$work/reaper-install.exe" /S
+  # its exit code isn't the verdict: on GitHub's windows-2022 it installs and still exits 199, which
+  # set -e took for a failure. Whether reaper.exe turns up is.
+  local code=0
+  MSYS_NO_PATHCONV=1 "$work/reaper-install.exe" /S || code=$?
+  [ "$code" = 0 ] || echo "REAPER's installer exited $code"
   for _ in $(seq 1 60); do
     [ -e "$reaper_exe" ] && break
     sleep 1
