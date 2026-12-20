@@ -174,6 +174,17 @@ pub fn is_denormal(x: f64) -> bool {
     x != 0.0 && x.abs() < f64::MIN_POSITIVE
 }
 
+/// A series branch's coefficients as a full step computed them (see `AirwayNetwork::series`).
+#[derive(Clone, Copy, Debug, Default)]
+struct SeriesCoef {
+    open: bool,
+    l: f64,
+    r: f64,
+    kf: f64,
+    kb: f64,
+    a_eff: f64,
+}
+
 /// A turbulence noise source request (control rate).
 #[derive(Clone, Copy, Debug)]
 pub struct NoiseSpec {
@@ -315,6 +326,21 @@ pub struct AirwayNetwork {
     port_extra_r: Vec<f64>,
     /// branch "effective" area used for telemetry and Reynolds numbers
     pub branch_area: Vec<f64>,
+    /// A held pose: every node's area, minimum and length step is zero this block (`begin_block`),
+    /// so after the block's first step nothing the geometry loop or a series branch's coefficients
+    /// read can change until the next block. `geom_fresh` says the step after `begin_block` has run
+    /// and filled `series` below; `series_key` the scalars those were computed with. Then a step skips
+    /// the divisions, roots and losses of both: a sung vowel, ~a third of the step. Ports (the
+    /// glottis's opening changes every sample) are always computed.
+    geom_static: bool,
+    geom_fresh: bool,
+    /// reuse a held pose's coefficients at all (tests turn it off to compare), and how many steps did
+    pub reuse_held_pose: bool,
+    pub reused_steps: u64,
+    series_key: [u64; 3],
+    /// per branch, for series ones: open, L, R, the kinetic factors after `symmetric_kinetic`, and
+    /// the effective area, as the last full step computed them
+    series: Vec<SeriesCoef>,
 
     // --- radiation ---
     rad_nodes: Vec<usize>,
@@ -419,6 +445,12 @@ impl AirwayNetwork {
             port_half: Vec::new(),
             port_extra_r: Vec::new(),
             branch_area: Vec::new(),
+            geom_static: false,
+            geom_fresh: false,
+            reuse_held_pose: true,
+            reused_steps: 0,
+            series_key: [0; 3],
+            series: Vec::new(),
             rad_nodes: Vec::new(),
             rad_ul: Vec::new(),
             rad_l_prev: Vec::new(),
@@ -603,6 +635,8 @@ impl AirwayNetwork {
         self.port_half = vec![false; b];
         self.port_extra_r = zf(b);
         self.branch_area = zf(b);
+        self.series = vec![SeriesCoef::default(); b];
+        self.geom_fresh = false;
         for j in 0..b {
             if let Some(s) = self.port_specs[j] {
                 self.port_area[j] = s.area;
@@ -686,6 +720,7 @@ impl AirwayNetwork {
 
     /// Jump the geometry to the current targets immediately (initialisation; no dV/dt transient).
     pub fn snap_to_targets(&mut self) {
+        self.geom_fresh = false;
         for k in 0..self.n_nodes {
             self.area[k] = self.area_target[k];
             self.amin[k] = self.amin_target[k];
@@ -708,10 +743,12 @@ impl AirwayNetwork {
     pub fn begin_block(&mut self, samples: usize) {
         let inv = 1.0 / js_max(1.0, samples as f64);
         let mut max_p = 0.0;
+        let mut moving = false;
         for k in 0..self.n_nodes {
             self.area_step[k] = (self.area_target[k] - self.area[k]) * inv;
             self.amin_step[k] = (self.amin_target[k] - self.amin[k]) * inv;
             self.dx_step[k] = (self.dx_target[k] - self.dx[k]) * inv;
+            moving |= self.area_step[k] != 0.0 || self.amin_step[k] != 0.0 || self.dx_step[k] != 0.0;
             if !self.fixed[k] {
                 let ap = self.p[k].abs();
                 if ap > max_p {
@@ -729,6 +766,9 @@ impl AirwayNetwork {
                 self.flush_state();
             }
         }
+        // the block's first step computes everything from the geometry as it now is
+        self.geom_static = !moving;
+        self.geom_fresh = false;
         for j in 0..self.n_branches {
             if self.b_kind[j] == KIND_PORT {
                 self.port_area_step[j] = (self.port_area_target[j] - self.port_area[j]) * inv;
@@ -842,7 +882,22 @@ impl AirwayNetwork {
         if vol_on {
             self.spill.fill(0.0);
         }
-        {
+        // a held pose's later steps reuse what its first computed (see `geom_static`)
+        let key = [self.viscous_omega.to_bits(), self.viscous_scale.to_bits(), self.closed_area.to_bits()];
+        let reuse = self.reuse_held_pose && self.geom_static && self.geom_fresh && self.series_key == key;
+        let record = self.geom_static && !reuse;
+        if reuse {
+            self.reused_steps += 1;
+            // nothing moved since the block's first step: the areas, minima, lengths and volumes
+            // stand, and so every injection is +0 as `fill` left it (-(v - v)/T is -0, which the
+            // full loop adds to +0). Only the flows start again.
+            let (inv_lsum, flow_sum, ext_flow) = (&mut self.inv_lsum[..n], &mut self.flow_sum[..n], &mut self.ext_flow[..n]);
+            for k in 0..n {
+                inv_lsum[k] = 0.0;
+                flow_sum[k] = ext_flow[k];
+                ext_flow[k] = 0.0;
+            }
+        } else {
             // every array the loop touches, borrowed once as a slice: through `self` each access
             // reloaded the Vec's pointer and length (a store might have changed them, as far as the
             // compiler could tell) and checked the index again
@@ -953,6 +1008,7 @@ impl AirwayNetwork {
             let branch_area = &mut self.branch_area[..nb];
             let port_area = &mut self.port_area[..nb];
             let (port_area_step, port_len, port_half, port_slit, port_extra_r, port_kin, port_kex) = (&self.port_area_step[..nb], &self.port_len[..nb], &self.port_half[..nb], &self.port_slit[..nb], &self.port_extra_r[..nb], &self.port_kin[..nb], &self.port_kex[..nb]);
+            let series = &mut self.series[..nb];
             for j in 0..nb {
                 let a = b_a[j];
                 let b = b_b[j];
@@ -961,7 +1017,16 @@ impl AirwayNetwork {
                 let mut kf: f64;
                 let mut kb: f64;
                 let a_eff: f64;
-                if b_kind[j] == KIND_SERIES {
+                if b_kind[j] == KIND_SERIES && reuse {
+                    let sc = series[j];
+                    if !sc.open {
+                        u_arr[j] = 0.0;
+                        mom[j] = 0.0;
+                        branch_area[j] = sc.a_eff;
+                        continue;
+                    }
+                    (l, r, kf, kb, a_eff) = (sc.l, sc.r, sc.kf, sc.kb, sc.a_eff);
+                } else if b_kind[j] == KIND_SERIES {
                     let aa = area[a];
                     let ab = area[b];
                     let ma = amin[a];
@@ -971,6 +1036,9 @@ impl AirwayNetwork {
                         u_arr[j] = 0.0;
                         mom[j] = 0.0;
                         branch_area[j] = a_eff;
+                        if record {
+                            series[j] = SeriesCoef { open: false, a_eff, ..SeriesCoef::default() };
+                        }
                         continue;
                     }
                     let ia = inv_a[a];
@@ -994,6 +1062,9 @@ impl AirwayNetwork {
                     }
                     if cb > 0.0 {
                         kb += 0.1 * half_rho * cb * cb;
+                    }
+                    if record {
+                        series[j] = SeriesCoef { open: true, l, r, kf, kb, a_eff };
                     }
                 } else {
                     port_area[j] += port_area_step[j];
@@ -1057,6 +1128,11 @@ impl AirwayNetwork {
                     inv_lsum[b] += il;
                 }
             }
+        }
+
+        if record {
+            self.series_key = key;
+            self.geom_fresh = true;
         }
 
         // 4) walls (velocity at half step from p(n), displacement integrates)
