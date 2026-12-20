@@ -419,8 +419,38 @@ pub struct Chimera {
     mono: Vec<f32>,
 }
 
+/// Where a panic's message goes: next to the host's other temporary files (on Windows, %TEMP%).
+pub fn crash_log_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("CHIMERA-crash.log")
+}
+
+/// Write every panic's message and place to [`crash_log_path`], then do what the hook before did.
+/// A panic the host calls into without a guard aborts the host's process with no trace (FL Studio's
+/// c0000409 in CHIMERA.clap): this is the trace. Once per process; it never panics itself.
+fn log_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write;
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let thread = std::thread::current();
+            let line = format!(
+                "CHIMERA {} panicked at unix time {at}, thread {:?}: {info}\n",
+                env!("CARGO_PKG_VERSION"),
+                thread.name().unwrap_or("unnamed"),
+            );
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(crash_log_path()) {
+                let _ = f.write_all(line.as_bytes());
+            }
+            before(info);
+        }));
+    });
+}
+
 impl Default for Chimera {
     fn default() -> Self {
+        log_panics();
         let shared = Arc::new(Shared::default());
         shared.callbacks_drive_tip.store(true, Ordering::Relaxed);
         let params = Arc::new(ChimeraParams::with_tip_pinned(shared.tip_pinned.clone()));
@@ -481,7 +511,13 @@ impl Plugin for Chimera {
     // Runs where the host activates or restores, with `process` held off by nih-plug's plugin lock.
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
         let fs = config.sample_rate as f64;
-        self.core = rebuild(&self.params, &self.shared, self.params.voice(), fs);
+        // the host calls this with no guard of its own: a panic here would take the host down, so it
+        // leaves the plugin silent instead (and in the crash log)
+        let (params, shared) = (&self.params, &self.shared);
+        self.core = catch_unwind(AssertUnwindSafe(|| rebuild(params, shared, params.voice(), fs))).unwrap_or_else(|_| {
+            shared.faulted.store(true, Ordering::Relaxed);
+            None
+        });
         match &self.core {
             Some(core) => context.set_latency_samples(core.latency_samples()),
             None => nih_error!("CHIMERA needs a sample rate of at least {MIN_SAMPLE_RATE} Hz; it stays silent"),
@@ -491,8 +527,11 @@ impl Plugin for Chimera {
     }
 
     fn reset(&mut self) {
-        if let Some(core) = self.core.as_mut() {
-            core.reset();
+        if let Some(core) = self.core.as_mut()
+            && catch_unwind(AssertUnwindSafe(|| core.reset())).is_err()
+        {
+            self.shared.faulted.store(true, Ordering::Relaxed);
+            self.core = None;
         }
     }
 
