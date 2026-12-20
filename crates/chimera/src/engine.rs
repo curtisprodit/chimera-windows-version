@@ -288,6 +288,12 @@ impl Engine {
         self.voice.clock
     }
 
+    /// Samples rendered since the voice was made: sub-blocks start where this is a multiple of
+    /// [`SUB_BLOCK`].
+    pub fn position(&self) -> u64 {
+        self.pos
+    }
+
     /// Render `out.len()` samples.
     pub fn render(&mut self, out: &mut [f32]) {
         let mut i = 0;

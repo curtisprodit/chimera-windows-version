@@ -3,8 +3,9 @@
 
 WITH_EDITOR=1
 CHECK_FORMATS=CLAP,VST3
-# REAPER's toolbar above the editor, in the client area of its window (pixels)
-CHROME=30
+# REAPER's toolbar above the editor, in the client area of its window (pixels): 827 for an 800 px
+# view on windows-2022
+CHROME=27
 GRIP_INSET=16
 RATE=48000
 NAG=1

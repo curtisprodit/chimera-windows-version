@@ -3228,3 +3228,36 @@ fn low_cpu_switches_while_playing_and_is_saved() {
     let old: Settings = serde_json::from_str(&saved.replace(",\"lowCpu\":true", "")).unwrap();
     assert!(!old.low_cpu, "a project from before the setting is at the full rate");
 }
+
+/// REAPER's editor test on Windows: open in Sing, idle until it rests, click Beatbox, then play from
+/// the start. The kicks must come out as they would had it never rested.
+#[test]
+fn a_beat_switched_to_while_resting_plays_as_if_it_never_rested() {
+    let render = |rest: bool| {
+        let shared = Shared::default();
+        let mut c = core(&shared);
+        c.set_resting(rest);
+        run(&mut c, &shared, &[], (2.0 * FS) as usize, |_| 512);
+        assert_eq!(c.resting(), rest);
+        // every mode's posture arrives, so idle still rests (the CPU it saves)
+        for mode in [Mode::Play, Mode::Speak, Mode::Sing, Mode::Beatbox] {
+            shared.edit(|p| p.mode = Some(mode));
+            run(&mut c, &shared, &[], (1.0 * FS) as usize, |_| 512);
+            assert_eq!(c.resting(), rest, "{mode:?}");
+        }
+        Host { beats: 0.0, bpm: 120.0 }.play(&mut c, &shared, 4.2)
+    };
+    let (rested, awake) = (render(true), render(false));
+    let (a, b) = (onsets(&rested, peak(&awake) * 0.25), onsets(&awake, peak(&awake) * 0.25));
+    eprintln!("rested onsets {a:?}\nawake onsets  {b:?}");
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        // within one control step (64 samples): resting pauses the control clock's phase, and a hit
+        // starts on the step after its time, as it does from wherever a new instance's clock began
+        assert!((x - y).abs() <= 64.0 / FS, "onset {x} s, never resting {y} s");
+    }
+    // the same kicks, as loud
+    let energy = |x: &[f32]| x.iter().map(|s| (*s as f64).powi(2)).sum::<f64>();
+    let db = 10.0 * (energy(&rested) / energy(&awake)).log10();
+    assert!(db.abs() < 0.5, "{db} dB louder than never resting");
+}

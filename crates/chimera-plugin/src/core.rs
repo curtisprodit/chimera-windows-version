@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix, NEUTRAL, rest_tip};
+use chimera::control::articulators::ARTIC_SPECS;
 use chimera::control::score::{Gesture, Label};
 use chimera::control::singer::{Singer, syllables_from};
 use chimera::engine::{Engine, SUB_BLOCK};
@@ -74,6 +75,9 @@ const EXPR_STEP: usize = 64;
 /// the host's block size.
 const REST_LEVEL: f32 = 1e-6;
 const REST_AFTER: f64 = 0.1;
+/// How near its target each articulator must be, with its speed under 100x this per second, before
+/// the engine may rest (`Core::posture_arrived`).
+const POSTURE_ARRIVED: f64 = 1e-6;
 /// Telemetry snapshots a second, while someone is watching (as the browser's ~60 Hz).
 const TELEMETRY_RATE: f64 = 60.0;
 /// A poll keeps telemetry flowing for this long (s).
@@ -852,6 +856,8 @@ pub struct Core {
     quiet: usize,
     rest_after: usize,
     resting: bool,
+    /// the articulators were at their targets at the last sub-block boundary (`posture_arrived`)
+    arrived: bool,
 }
 
 impl Core {
@@ -934,6 +940,7 @@ impl Core {
             quiet: 0,
             rest_after: (REST_AFTER * sample_rate).ceil() as usize,
             resting: false,
+            arrived: false,
         };
         core.engine.set_source(&SourcePatch { f0: Some(settings.f0), voiced: Some(settings.voiced), ..Default::default() });
         core.engine.set_beat_steps(&settings.beat.steps);
@@ -1087,6 +1094,7 @@ impl Core {
         } else {
             self.engine.set_artic(&a, Some(tip_free));
         }
+        self.arrived = false;
     }
 
     /// The wheel's bend range from the host parameter, each way (semitones): the default until a controller sends RPN 0.
@@ -1709,6 +1717,7 @@ impl Core {
                 self.step_expression();
                 self.expr_left = EXPR_STEP;
             }
+            self.update_arrived();
             let restful = self.restful();
             if self.resting {
                 if restful {
@@ -1723,6 +1732,9 @@ impl Core {
             let mut n = todo.len();
             if self.expr_moving {
                 n = n.min(self.expr_left);
+            }
+            if !self.arrived {
+                n = n.min(SUB_BLOCK - (self.engine.position() % SUB_BLOCK as u64) as usize);
             }
             let score_end = self.engine.score().end;
             let clock = self.engine.clock();
@@ -1760,6 +1772,36 @@ impl Core {
             && !self.engine.beat().playing
             && !self.expr_moving
             && self.engine.clock() >= self.engine.score().end
+            && self.arrived
+    }
+
+    /// Latch `arrived`, only on the engine's sub-block boundaries so it changes on the same sample
+    /// at any block size, and forget it whenever something else could be moving the airway.
+    fn update_arrived(&mut self) {
+        self.arrived = self.arrived && self.engine.clock() >= self.engine.score().end;
+        if !self.arrived && self.engine.position() % SUB_BLOCK as u64 == 0 {
+            self.arrived = self.posture_arrived();
+        }
+    }
+
+    /// The articulators have reached their targets, so the silent airway isn't still changing
+    /// shape. Without this, a posture change made while resting (Beatbox's ready posture, on a
+    /// click in the editor) never played out, and the first kick came ~45 ms late (REAPER's host
+    /// test on Windows). Within `POSTURE_ARRIVED` rather than exactly: the glide only nears its
+    /// target in floating point.
+    fn posture_arrived(&self) -> bool {
+        let a = &self.engine.voice().artic;
+        let tip = a.tip_free.then(|| rest_tip(a.x.jaw, a.x.tb_x, a.x.tb_y));
+        ArticKey::ALL.iter().all(|&k| {
+            let s = ARTIC_SPECS[k.index()];
+            let target = match (k, tip) {
+                (ArticKey::TtX, Some(t)) => t.x,
+                (ArticKey::TtY, Some(t)) => t.y,
+                _ => a.target.get(k),
+            }
+            .clamp(s.min, s.max);
+            (a.x.get(k) - target).abs() < POSTURE_ARRIVED && a.v[k.index()].abs() < POSTURE_ARRIVED * 100.0
+        })
     }
 
     /// Whether the engine is resting (see `REST_AFTER`).
