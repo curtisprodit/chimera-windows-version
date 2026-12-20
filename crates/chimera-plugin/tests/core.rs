@@ -103,6 +103,76 @@ fn output_does_not_depend_on_the_hosts_block_size() {
     }
 }
 
+/// Notes with gaps long enough to rest in, a pressure glide that ends in one, and a note after.
+fn song_with_rests() -> Vec<(usize, Event)> {
+    let s = FS as usize;
+    let pressure = |value| Event::KeyPressure { midi: 60, value };
+    vec![(1000, on(57)), (s / 2, off(57)), (3 * s / 2, on(60)), (3 * s / 2 + 300, pressure(0.9)), (2 * s, off(60)), (2 * s + 10, pressure(0.1)), (3 * s, on(64)), (3 * s + s / 3, off(64))]
+}
+
+#[test]
+fn resting_in_the_gaps_does_not_depend_on_the_hosts_block_size() {
+    let shared = Shared::default();
+    let n = 4 * FS as usize;
+    let reference = run(&mut core(&shared), &shared, &song_with_rests(), n, |_| 512);
+    assert!(peak(&reference[3 * FS as usize..]) > 0.01, "the note after the rests is silent");
+    for (name, block) in [("1", (|_| 1) as fn(usize) -> usize), ("64", |_| 64), ("441", |_| 441), ("4096", |_| 4096), ("varying", |k| 32 + (k * 97) % 900)] {
+        let out = run(&mut core(&shared), &shared, &song_with_rests(), n, block);
+        let first = out.iter().zip(&reference).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(first, None, "blocks of {name} differ from blocks of 512");
+    }
+}
+
+#[test]
+fn a_silent_engine_rests_and_the_next_note_wakes_it() {
+    let shared = Shared::default();
+    let s = FS as usize;
+    let mut c = core(&shared);
+    run(&mut c, &shared, &[], s / 4, |_| 512);
+    assert!(c.resting(), "never played, still running");
+    let clock = c.engine().clock();
+    let idle = run(&mut c, &shared, &[], s, |_| 512);
+    assert_eq!(c.engine().clock(), clock, "the airway ran while resting");
+    assert!(idle.iter().all(|x| *x == 0.0));
+
+    // a note wakes it on its sample, and it rests again once the release has died away
+    let out = run(&mut c, &shared, &[(100, on(60)), (s / 2, off(60))], s, |_| 512);
+    assert!(out[..100].iter().all(|x| *x == 0.0) && peak(&out[100..s / 2]) > 0.01, "the note didn't sound");
+    assert!(c.resting(), "still running {} s after the release", 0.5);
+
+    // and what it sings matches an engine that never rests, up to where this one rested
+    let shared2 = Shared::default();
+    let mut never = core(&shared2);
+    never.set_resting(false);
+    let events = [(100, on(60)), (s / 2, off(60))];
+    let a = run(&mut core(&shared2), &shared2, &events, s, |_| 512);
+    let b = run(&mut never, &shared2, &events, s, |_| 512);
+    let rested = a.iter().zip(&b).position(|(x, y)| x.to_bits() != y.to_bits()).expect("never rested");
+    assert!(rested > s / 2, "differs at {rested}, before the release");
+    assert!(peak(&b[rested..]) < 1e-5, "rested while it could still be heard: {}", peak(&b[rested..]));
+}
+
+#[test]
+fn it_never_rests_while_something_can_sound() {
+    let shared = Shared::default();
+    let s = FS as usize;
+    // a held key
+    let mut c = core(&shared);
+    run(&mut c, &shared, &[(0, on(60))], 2 * s, |_| 512);
+    assert!(!c.resting(), "rested with a key down");
+    // Play's held breath
+    let settings = Settings { mode: Mode::Play, ..Default::default() };
+    let mut c = core_with(&settings, &shared);
+    shared.edit(|p| p.hold = Some(true));
+    run(&mut c, &shared, &[], s, |_| 512);
+    assert!(!c.resting(), "rested while holding the breath");
+    // a beat that is mostly rests
+    let mut c = beatboxing("B . . . . . . . . . . . . . . .", &shared);
+    shared.edit(|p| p.beat_playing = Some(true));
+    run(&mut c, &shared, &[], 3 * s, |_| 64);
+    assert!(!c.resting(), "rested while the beat plays");
+}
+
 #[test]
 fn watching_does_not_change_the_sound() {
     let n = 2 * FS as usize;

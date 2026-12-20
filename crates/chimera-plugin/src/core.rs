@@ -67,6 +67,13 @@ pub const BREATH_MAX: f32 = 22.0;
 /// many samples.
 const EXPR_GLIDE: f64 = 0.012;
 const EXPR_STEP: usize = 64;
+/// The airway costs the same whether or not it makes a sound, so with nothing held, scheduled or
+/// playing, and the output under `REST_LEVEL` (-120 dBFS: a released note gets there in about
+/// 0.2 s) for `REST_AFTER` seconds, the engine stops and the output is zeros until something can
+/// sound again. It stops on a sample fixed by what was played, so output still doesn't depend on
+/// the host's block size.
+const REST_LEVEL: f32 = 1e-6;
+const REST_AFTER: f64 = 0.1;
 /// Telemetry snapshots a second, while someone is watching (as the browser's ~60 Hz).
 const TELEMETRY_RATE: f64 = 60.0;
 /// A poll keeps telemetry flowing for this long (s).
@@ -833,6 +840,10 @@ pub struct Core {
     /// samples until the next telemetry snapshot
     tele_due: i64,
     tele_every: i64,
+    /// quiet samples in a row while nothing could sound (`REST_LEVEL`), and how many make it rest
+    quiet: usize,
+    rest_after: usize,
+    resting: bool,
 }
 
 impl Core {
@@ -911,6 +922,9 @@ impl Core {
             hums: Vec::with_capacity(2 * 128),
             tele_due: 0,
             tele_every: (sample_rate / TELEMETRY_RATE) as i64,
+            quiet: 0,
+            rest_after: (REST_AFTER * sample_rate).ceil() as usize,
+            resting: false,
         };
         core.engine.set_source(&SourcePatch { f0: Some(settings.f0), voiced: Some(settings.voiced), ..Default::default() });
         core.engine.set_beat_steps(&settings.beat.steps);
@@ -1678,6 +1692,79 @@ impl Core {
         for left in &mut self.slide_landing {
             *left = left.saturating_sub(out.len());
         }
+        let mut todo = &mut *out;
+        while !todo.is_empty() {
+            // the glide's step first, as render_awake would: it may end the glide, and whether it
+            // has ended has to be known on this sample
+            if self.expr_moving && self.expr_left == 0 {
+                self.step_expression();
+                self.expr_left = EXPR_STEP;
+            }
+            let restful = self.restful();
+            if self.resting {
+                if restful {
+                    todo.fill(0.0);
+                    return;
+                }
+                self.resting = false;
+                self.quiet = 0;
+            }
+            // cut where restfulness can change, or where it would start to rest, so that happens
+            // on the same sample whatever the blocks
+            let mut n = todo.len();
+            if self.expr_moving {
+                n = n.min(self.expr_left);
+            }
+            let score_end = self.engine.score().end;
+            let clock = self.engine.clock();
+            if score_end > clock {
+                n = n.min((((score_end - clock) * self.engine.sample_rate).ceil() as usize).max(1));
+            }
+            if restful && self.rest_after > 0 {
+                n = n.min(self.rest_after.saturating_sub(self.quiet).max(1));
+            }
+            let (now, later) = std::mem::take(&mut todo).split_at_mut(n);
+            self.render_awake(now);
+            if restful {
+                for x in now.iter() {
+                    self.quiet = if x.abs() > REST_LEVEL { 0 } else { self.quiet + 1 };
+                }
+            } else {
+                self.quiet = 0;
+            }
+            if self.rest_after > 0 && self.quiet >= self.rest_after && self.restful() {
+                self.resting = true;
+            }
+            todo = later;
+        }
+    }
+
+    /// Nothing can sound unless something changes: no key down (host or on screen), no breath held
+    /// on, no beat running, no expression gliding, and the score played out. Speech, pads and a
+    /// note's release are all in the score.
+    fn restful(&self) -> bool {
+        self.host_keys == 0
+            && self.ui_keys == 0
+            && self.play_keys.is_empty()
+            && !(self.mode == Mode::Play && self.hold)
+            && !self.following
+            && !self.engine.beat().playing
+            && !self.expr_moving
+            && self.engine.clock() >= self.engine.score().end
+    }
+
+    /// Whether the engine is resting (see `REST_AFTER`).
+    pub fn resting(&self) -> bool {
+        self.resting
+    }
+
+    /// Never rest (`false`), as before resting existed: for comparing against.
+    pub fn set_resting(&mut self, allowed: bool) {
+        self.rest_after = if allowed { (REST_AFTER * self.engine.sample_rate).ceil() as usize } else { 0 };
+        self.resting &= allowed;
+    }
+
+    fn render_awake(&mut self, out: &mut [f32]) {
         let mut rest = &mut *out;
         while self.expr_moving && !rest.is_empty() {
             if self.expr_left == 0 {

@@ -172,6 +172,15 @@ Checks: the golden planning tests prove the plans are unchanged, and counting-al
 on block size. A test compares block sizes bit for bit, from a fresh `Core`. Taking telemetry doesn't
 change the sound either, so whether the window is open makes no difference; a test checks that too.
 
+- **Resting.** The airway costs the same silent or not (about a fifth of a core at 48 kHz), so
+  `Core::render` stops the engine once nothing can sound (no key down, no held breath, no beat, no
+  expression glide, the score played out) and the output has stayed under -120 dBFS for 0.1 s:
+  about 0.3 s after a release. It writes zeros until one of those changes, and the engine's clock
+  stands still meanwhile. It cuts its rendering where any of them can change, so it starts resting
+  on the same sample at any block size (a test runs blocks of 1 to 4096 through gaps), and until
+  then it matches an engine that never rests bit for bit. After a rest the next note meets the voice
+  in another state of its noise, which is inaudible, as after `reset`. `Core::set_resting(false)`
+  turns it off.
 - **Flush-to-zero.** nih-plug turns it on around `process`, which `docs/rust-engine.md` forbids for
   the sake of identity with the browser. A plugin has nothing to be identical to, so the plugin
   accepts it: a test renders with it on and checks the voice stays stable and close to the same.
