@@ -61,7 +61,9 @@ struct WindowHost {
     webview: Weak<RefCell<Option<WebView>>>,
     /// the window's size and the pointer's place when the drag began (logical, y downwards)
     drag: Mutex<Option<((u32, u32), (f64, f64))>>,
-    /// the view size and the monitor's scale the page's zoom was set for
+    /// the view size and the monitor's scale the page's zoom was set for: none at first, so the first
+    /// poll sets it, after the page has loaded (WebView2 drops a zoom set while it navigates: in REAPER on
+    /// a 1024x768 screen the page stayed at 100 % in a window 82 % its size, its right edge cut off)
     zoomed_for: Mutex<((u32, u32), u32)>,
     /// polls until the view's size is taken as the window's
     settling: Mutex<u32>,
@@ -256,7 +258,7 @@ impl Editor for WebEditor {
         let Some(view) = platform::view(parent) else { return Box::new(()) };
         let size = self.size();
         let webview = Rc::new(RefCell::new(None));
-        let host = WindowHost { host: GuiHost::new(self.params.clone(), context), params: self.params.clone(), view, scale: self.scale.clone(), webview: Rc::downgrade(&webview), drag: Mutex::new(None), zoomed_for: Mutex::new((size, platform::monitor_dpi(view))), settling: Mutex::new(0) };
+        let host = WindowHost { host: GuiHost::new(self.params.clone(), context), params: self.params.clone(), view, scale: self.scale.clone(), webview: Rc::downgrade(&webview), drag: Mutex::new(None), zoomed_for: Mutex::new(((0, 0), 0)), settling: Mutex::new(0) };
         let bridge = Arc::new(Bridge::new(self.params.clone(), self.shared.clone(), Box::new(host)));
         let keep = platform::open(view, size, scale_of(&self.scale), bridge.clone(), webview.clone());
         #[cfg(target_os = "windows")]

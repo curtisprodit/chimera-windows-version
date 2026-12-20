@@ -239,14 +239,21 @@ fn fit_from_timer(timer: usize) {
         if now == f.fitted || now.0.0 <= 1 || now.0.1 <= 1 {
             return None;
         }
-        f.fitted = now;
-        Some((f.webview.clone(), f.view, now.0, scale))
+        Some((f.webview.clone(), f.view, now, scale))
     });
-    let Ok(Some((webview, view, size, scale))) = due else { return };
+    let Ok(Some((webview, view, now, scale))) = due else { return };
     let Some(cell) = webview.upgrade() else { return };
     let Ok(webview) = cell.try_borrow() else { return };
+    // fitted only once there's a webview to fit: it's built after the timer starts
     if let Some(webview) = webview.as_ref() {
-        follow(webview, view, size, scale);
+        follow(webview, view, now.0, scale);
+        let _ = FOLLOWING.try_with(|following| {
+            if let Ok(mut following) = following.try_borrow_mut()
+                && let Some(f) = following.iter_mut().find(|f| f.timer == timer)
+            {
+                f.fitted = now;
+            }
+        });
     }
 }
 
