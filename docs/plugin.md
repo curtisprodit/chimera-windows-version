@@ -68,6 +68,14 @@ own handlers in the middle of its opening the editor, and FL Studio crashed late
 (also on a later focus change). HISE and iPlug2 plugins hit the same in FL Studio; HISE also defers
 the build. If the host closes the editor before or during the build, the build lets the webview go.
 
+Once an editor opens, CHIMERA's DLL pins itself (`GetModuleHandleExW(..._PIN)`) and stays loaded
+until the host exits. WER caught FL Studio dying in `CHIMERA.clap_unloaded` (c000041d, an exception
+in a system callback) on reopening the editor: wry registers `WRY_WEBVIEW` under the host's module
+with its window procedure in ours and never unregisters it, so after FL Studio unloaded and reloaded
+the plugin, the next container window called the old copy's procedure. Before each build, a
+`WRY_WEBVIEW` class whose procedure's module is gone (an older CHIMERA, another wry plugin) is
+unregistered so wry registers its own.
+
 The page runs at no more than 24 frames a second (`src/ui/frameCap.ts`, from `attachToPlugin`):
 every canvas, the 3D head and the telemetry poll run on requestAnimationFrame, which a 144-360 Hz
 laptop screen fires several times as often as a Mac's, for nothing visible. In FL Studio on an

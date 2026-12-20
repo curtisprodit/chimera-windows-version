@@ -15,9 +15,9 @@ use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Win32Wind
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW, GetModuleHandleW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetClientRect, GetCursorPos, IsWindow, KillTimer, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetClassInfoExW, GetClientRect, GetCursorPos, IsWindow, KillTimer, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos, UnregisterClassW, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_VISIBLE,
 };
 use wry::dpi::{PhysicalPosition, PhysicalSize};
@@ -31,6 +31,46 @@ pub const HOST_SCALES: bool = true;
 
 /// How often the open editor looks at the host's window (ms): see [`Keep::following`].
 const FOLLOW_EVERY_MS: u32 = 100;
+
+/// Keep CHIMERA's DLL loaded until the host exits, once an editor has opened.
+///
+/// Windows kept calling into it after FL Studio had unloaded it: WER's report named the faulting
+/// module `CHIMERA.clap_unloaded`, exception c000041d (an exception in a callback from the system).
+/// wry registers its container's window class (`WRY_WEBVIEW`) under the host's module, with its window
+/// procedure in ours, and never unregisters it: the class outlives the DLL, and the next editor's
+/// window, made from it, called the old procedure. WebView2 can also call its handlers late. Pinned,
+/// whatever Windows still holds stays code.
+fn pin_module() {
+    static PINNED: std::sync::Once = std::sync::Once::new();
+    PINNED.call_once(|| {
+        let mut module = null_mut();
+        // SAFETY: names this DLL by an address in it, and pins it; the handle needn't be freed
+        unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, pin_module as *const () as *const u16, &mut module) };
+    });
+}
+
+/// Unregister wry's window class if its window procedure is in a DLL that's gone: a copy of CHIMERA
+/// from before the pin, or another wry plugin, unloaded since it registered it. wry registers it
+/// again, with ours, when it makes the window.
+fn forget_stale_wry_class() {
+    let class: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
+    // SAFETY: reads the class wry registers under the host's module, asks whether the module its
+    // window procedure lies in is still loaded (without taking a reference), and unregisters it if not
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let mut wc: WNDCLASSEXW = zeroed();
+        wc.cbSize = size_of::<WNDCLASSEXW>() as u32;
+        if GetClassInfoExW(instance, class.as_ptr(), &mut wc) == 0 {
+            return;
+        }
+        let Some(procedure) = wc.lpfnWndProc else { return };
+        let mut owner = null_mut();
+        let loaded = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, procedure as *const () as *const u16, &mut owner) != 0;
+        if !loaded {
+            UnregisterClassW(class.as_ptr(), instance);
+        }
+    }
+}
 
 /// The class of CHIMERA's own window inside the host's, NUL-terminated UTF-16.
 fn container_class() -> Vec<u16> {
@@ -280,6 +320,8 @@ fn build(p: Pending) {
     if p.life.closed.get() || unsafe { IsWindow(p.parent.get() as HWND) } == 0 {
         return;
     }
+    pin_module();
+    forget_stale_wry_class();
     // wry waits for WebView2 by pumping the host's messages: the host may close the editor meanwhile
     p.life.building.set(true);
     let built = match p.context.try_borrow_mut() {
@@ -385,6 +427,8 @@ impl Drop for Keep {
 /// host's call has returned. If the host closes the editor before or while it's built, the build
 /// lets it go.
 pub fn open(view: View, size: (u32, u32), scale: f64, bridge: Arc<Bridge>, webview: Rc<RefCell<Option<WebView>>>) -> Keep {
+    // before anything of ours is handed to Windows: the timers below, then the webview
+    pin_module();
     let folder = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("CHIMERA").join("WebView2"));
     let context = Rc::new(RefCell::new(WebContext::new(folder)));
     let fill = match client(view) {
