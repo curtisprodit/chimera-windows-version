@@ -3,10 +3,10 @@ name: checks
 # The checks AGENTS.md asks of every change, on every PR (forks included) and on main:
 # tests, typecheck and the browser e2e in one job, the layout lint in another (it takes ~25 minutes alone,
 # and together they ran past one job's timeout). The plugin has its own workflow (plugin.yml).
+# this fork runs the checks on a pull request or by hand (Actions -> checks -> Run workflow), not on
+# every push to main
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:

@@ -26,6 +26,9 @@ concurrency:
 
 jobs:
   macos:
+    # this fork builds only Windows on a push (macOS minutes count 10x): macOS and Linux run for a
+    # release tag, or by hand (Actions -> plugin -> Run workflow)
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -107,6 +110,7 @@ jobs:
 
   linux:
     # the oldest supported Ubuntu, so the build needs no newer glibc than its (linux/ci.sh checks)
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     env:
