@@ -103,6 +103,12 @@ pub struct HumanAirway {
     base_dt: f64,
     noise_list: Vec<NoiseSpec>,
     scratch_frame: HumanFrame,
+    /// The articulation the kept frame was computed for, and its section areas and minima before the
+    /// slew limit, with the tube lengths: a held pose (most of a sung vowel: 2999 control steps in
+    /// 3000) reuses them instead of computing the geometry again, a quarter of the voice's work.
+    computed_for: Option<HumanArtic>,
+    raw: [Vec<f64>; 4],
+    raw_len: (f64, f64),
 }
 
 impl HumanAirway {
@@ -204,6 +210,9 @@ impl HumanAirway {
             base_dt: 0.0,
             noise_list: Vec::with_capacity(8),
             scratch_frame: HumanFrame::with_capacity(),
+            computed_for: None,
+            raw: [vec![0.0; n_ph], vec![0.0; n_or], vec![0.0; n_ph], vec![0.0; n_or]],
+            raw_len: (0.0, 0.0),
         }
     }
 
@@ -236,8 +245,24 @@ impl HumanAirway {
     fn commit(&mut self, a: &HumanArtic, dt: f64) -> &HumanFrame {
         // compute into the frame kept from last time (its buffers are reused)
         let mut f = self.frame.take().unwrap_or_else(|| core::mem::take(&mut self.scratch_frame));
-        self.tract.compute(a, &mut f);
-        let (ph_len, or_len) = self.tract.resample(a, &f, &mut self.ph_areas, &mut self.or_areas, Some(&mut self.ph_min), Some(&mut self.or_min));
+        let (ph_len, or_len) = if self.computed_for.is_some_and(|c| c.same_bits(a)) {
+            // the kept frame is this articulation's; only the slew limit below can differ
+            self.ph_areas.copy_from_slice(&self.raw[0]);
+            self.or_areas.copy_from_slice(&self.raw[1]);
+            self.ph_min.copy_from_slice(&self.raw[2]);
+            self.or_min.copy_from_slice(&self.raw[3]);
+            self.raw_len
+        } else {
+            self.tract.compute(a, &mut f);
+            let lens = self.tract.resample(a, &f, &mut self.ph_areas, &mut self.or_areas, Some(&mut self.ph_min), Some(&mut self.or_min));
+            self.raw[0].copy_from_slice(&self.ph_areas);
+            self.raw[1].copy_from_slice(&self.or_areas);
+            self.raw[2].copy_from_slice(&self.ph_min);
+            self.raw[3].copy_from_slice(&self.or_min);
+            self.raw_len = lens;
+            self.computed_for = Some(*a);
+            lens
+        };
         if dt > 0.0
             && let Some(base) = &self.base
         {

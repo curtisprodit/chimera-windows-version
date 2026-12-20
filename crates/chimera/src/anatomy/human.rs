@@ -116,6 +116,17 @@ impl ArticKey {
 }
 
 impl HumanArtic {
+    /// The same articulation, bit for bit: then `HumanVocalTract::compute` and `resample` give the
+    /// same geometry (`==` would call -0.0 and 0.0 the same). Every field is named, so a new one
+    /// can't be forgotten here.
+    pub fn same_bits(&self, other: &HumanArtic) -> bool {
+        let bits = |a: &HumanArtic| {
+            let HumanArtic { jaw, tb_x, tb_y, tt_x, tt_y, tt_curl, root, lip_ap, lip_prot, lip_width, labiodental, velum, larynx, epilarynx, ventricular, lateral, dorsum } = *a;
+            [jaw, tb_x, tb_y, tt_x, tt_y, tt_curl, root, lip_ap, lip_prot, lip_width, labiodental, velum, larynx, epilarynx, ventricular, lateral, dorsum].map(f64::to_bits)
+        };
+        bits(self) == bits(other)
+    }
+
     #[inline]
     pub fn get(&self, k: ArticKey) -> f64 {
         match k {
