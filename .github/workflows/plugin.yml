@@ -168,6 +168,9 @@ jobs:
 
       - name: Test, build, install, validate, and play it in REAPER
         run: crates/chimera-plugin/windows/ci.sh
+        env:
+          # the editor notes how it fits REAPER's window (src/editor/windows.rs trace)
+          CHIMERA_EDITOR_LOG: ${{ runner.temp }}/chimera-editor.log
 
       # even when a later check fails, so the build can be tried by hand; a release still needs
       # every check to pass (the release job needs this job)
@@ -183,6 +186,7 @@ jobs:
       - name: Host test screenshots in the log
         if: always()
         run: |
+          echo "EDITOR LOG"; cat "$RUNNER_TEMP/chimera-editor.log" 2>/dev/null || echo "(none)"
           for f in target/host-test/CLAP-open.jpg target/host-test/CLAP-beatbox.jpg target/host-test/CLAP-resized.jpg; do
             [ -e "$f" ] || continue
             echo "SHOT $f"

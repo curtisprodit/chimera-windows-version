@@ -163,6 +163,10 @@ impl ParamHost for WindowHost {
         }
         drop(settling);
         let key = (now, platform::monitor_dpi(self.view));
+        #[cfg(target_os = "windows")]
+        if *self.zoomed_for.lock().unwrap_or_else(|e| e.into_inner()) != key {
+            platform::trace(&format!("tick: view {now:?}, refitting"));
+        }
         let mut zoomed_for = self.zoomed_for.lock().unwrap_or_else(|e| e.into_inner());
         if *zoomed_for != key {
             let Some(cell) = self.webview.upgrade() else { return };

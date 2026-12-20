@@ -205,8 +205,20 @@ pub fn follow(webview: &WebView, view: View, size: (u32, u32), scale: f64) {
         return;
     }
     size_container(view, (w, h));
-    let _ = webview.set_bounds(Rect { position: PhysicalPosition::new(0, 0).into(), size: PhysicalSize::new(w, h).into() });
-    let _ = webview.zoom(page_zoom(((w as f64 / scale).round() as u32, (h as f64 / scale).round() as u32)) * scale * 96.0 / monitor_dpi(view) as f64);
+    let bounds = webview.set_bounds(Rect { position: PhysicalPosition::new(0, 0).into(), size: PhysicalSize::new(w, h).into() });
+    let zoom = page_zoom(((w as f64 / scale).round() as u32, (h as f64 / scale).round() as u32)) * scale * 96.0 / monitor_dpi(view) as f64;
+    let zoomed = webview.zoom(zoom);
+    trace(&format!("follow: client {:?}, fitted {w}x{h}, scale {scale}, dpi {}, zoom {zoom:.4}: bounds {bounds:?}, zoom {zoomed:?}", client(view), monitor_dpi(view)));
+}
+
+/// A line in the file `CHIMERA_EDITOR_LOG` names, if it's set: what the editor did, for a test to show.
+pub fn trace(line: &str) {
+    if let Some(path) = std::env::var_os("CHIMERA_EDITOR_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
 }
 
 /// An open editor's timer: the host's window it follows, and what was last fitted to it.
@@ -336,6 +348,7 @@ fn build(p: Pending) {
         Err(_) => None,
     };
     p.life.building.set(false);
+    trace(&format!("built: {}, asked {:?} at scale {}", built.is_some(), p.size, p.scale));
     // SAFETY: as above
     let gone = p.life.closed.get() || unsafe { IsWindow(p.parent.get() as HWND) } == 0;
     if gone {
