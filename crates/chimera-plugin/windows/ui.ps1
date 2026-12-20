@@ -53,7 +53,7 @@ $command = $args[0]
 $reaper = Get-Process reaper -ErrorAction SilentlyContinue | Select-Object -First 1
 function Tops { if ($reaper) { [W]::Tops([uint32]$reaper.Id) } else { @() } }
 function Editor { foreach ($h in Tops) { if ([W]::Text($h) -like '*CHIMERA*') { return $h } }; return [IntPtr]::Zero }
-function Move($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; [W]::mouse_event(0x0001, 0, 0, 0, [UIntPtr]::Zero) }
+function Move-Pointer($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; [W]::mouse_event(0x0001, 0, 0, 0, [UIntPtr]::Zero) }
 
 switch ($command) {
   'screen' {
@@ -78,19 +78,19 @@ switch ($command) {
     }
   }
   'click' {
-    Move ([int]$args[1]) ([int]$args[2])
+    Move-Pointer ([int]$args[1]) ([int]$args[2])
     [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 50
     [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   }
   'drag' {
     $x1 = [int]$args[1]; $y1 = [int]$args[2]; $x2 = [int]$args[3]; $y2 = [int]$args[4]
-    Move $x1 $y1
+    Move-Pointer $x1 $y1
     Start-Sleep -Milliseconds 200
     [W]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     for ($i = 1; $i -le 10; $i++) {
       Start-Sleep -Milliseconds 60
-      Move ([int]($x1 + ($x2 - $x1) * $i / 10)) ([int]($y1 + ($y2 - $y1) * $i / 10))
+      Move-Pointer ([int]($x1 + ($x2 - $x1) * $i / 10)) ([int]($y1 + ($y2 - $y1) * $i / 10))
     }
     Start-Sleep -Milliseconds 200
     [W]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
