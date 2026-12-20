@@ -136,6 +136,8 @@ run_reaper() { # formats, and a project to reopen instead of starting afresh
         click-play-*)
           read -r bx by bw bh <<<"$(bounds)" || true
           case "${bh:-}" in '' | *[!0-9]*) echo "no window to click" ;; *) click_tab "$PLAY_FROM_RIGHT" "$bx" "$by" "$bw" "$bh" ;; esac
+          sleep 1
+          shot "$step"
           ;;
         reopened-*)
           bounds >"$out/$step.txt"

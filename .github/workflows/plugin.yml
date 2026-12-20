@@ -193,7 +193,7 @@ jobs:
         if: always()
         run: |
           echo "EDITOR LOG"; cat "$RUNNER_TEMP/chimera-editor.log" 2>/dev/null || echo "(none)"
-          for f in target/host-test/CLAP-open.jpg target/host-test/CLAP-beatbox.jpg target/host-test/CLAP-resized.jpg; do
+          for f in target/host-test/CLAP-beatbox.jpg target/host-test/reopened-CLAP.jpg target/host-test/after-bounce-CLAP.jpg target/host-test/click-play-CLAP.jpg; do
             [ -e "$f" ] || continue
             echo "SHOT $f"
             base64 -w0 "$f"
