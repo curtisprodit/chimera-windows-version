@@ -178,6 +178,18 @@ jobs:
           path: out/release/CHIMERA-windows.zip
           if-no-files-found: warn
 
+      # the host test's screenshots, also as text in the log (base64 JPEG), for when the artifacts
+      # can't be fetched
+      - name: Host test screenshots in the log
+        if: always()
+        run: |
+          for f in target/host-test/CLAP-open.jpg target/host-test/CLAP-beatbox.jpg target/host-test/CLAP-resized.jpg; do
+            [ -e "$f" ] || continue
+            echo "SHOT $f"
+            base64 -w0 "$f"
+            echo
+          done
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
