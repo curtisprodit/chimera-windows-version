@@ -40,12 +40,12 @@ function fps(hz: number, cap: number): number {
   return Math.round(frames / 10);
 }
 
-test("a high-refresh screen runs the page's loops at no more than 60 frames a second", () => {
-  expect(fps(60, 60)).toBe(60);
-  expect(fps(120, 60)).toBe(60);
-  expect(fps(360, 60)).toBe(60);
-  // 144 Hz has no refresh 16.7 ms on, so every third: 48
-  expect(fps(144, 60)).toBe(48);
+test("any screen runs the page's loops at the cap, on average", () => {
+  // the plugin's 24, on the screens people have, including ones that don't divide it evenly
+  for (const hz of [60, 75, 120, 144, 165, 240, 360]) expect(fps(hz, 24)).toBe(24);
+  for (const hz of [60, 120, 144, 360]) expect(fps(hz, 60)).toBe(60);
+  // a screen slower than the cap runs at its own rate
+  expect(fps(30, 60)).toBe(30);
 });
 
 test("several loops share a frame, with its timestamp, and cancelling one leaves the others", () => {

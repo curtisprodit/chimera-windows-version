@@ -228,8 +228,9 @@ function loop(): void {
 export async function attachToPlugin(): Promise<void> {
   // for the end-to-end test: what the piano roll holds isn't in the DOM
   (window as unknown as { __chimeraRoll: typeof roll }).__chimeraRoll = roll;
-  // before any loop starts: high-refresh screens would run them all several times as often
-  capFrameRate(60);
+  // before any loop starts: high-refresh screens would run them all several times as often, and 24
+  // looks smooth enough for the head and charts at under half of 60's cost
+  capFrameRate(24);
   document.documentElement.classList.add("plugin-page");
   clipboardShortcuts();
   // no timeout: there's no loop yet to try again, and a host busy loading a project may take a while

@@ -8,26 +8,30 @@
  * of the CPU than the voice, enough to throttle the processor that runs the voice.
  *
  * Wrapping window.requestAnimationFrame catches every loop, three.js's included: callbacks wait for
- * the first refresh at least one frame's time after the last frame that ran, and then all run
- * together with that refresh's timestamp, as real ones do.
+ * the first refresh at or after the next frame's due time, then all run together with that
+ * refresh's timestamp, as real ones do. Due times step by 1/fps, not from when the last frame
+ * ran, so a rate the screen doesn't divide evenly still averages out (24 on 60 Hz alternates two
+ * and three refreshes, not three every time, which would be 20).
  */
 export function capFrameRate(fps: number, w: Pick<Window, "requestAnimationFrame" | "cancelAnimationFrame"> = window): void {
   const realRequest = w.requestAnimationFrame.bind(w);
   const realCancel = w.cancelAnimationFrame.bind(w);
-  // a refresh a little early still counts, or 60 Hz screens would drop to 30 (refreshes jitter)
-  const every = 1000 / fps - 2;
+  const every = 1000 / fps;
+  // a refresh a little early still counts (refreshes jitter)
+  const early = 2;
   let queued = new Map<number, FrameRequestCallback>();
   let nextId = 1;
-  let last = -Infinity;
+  let nextFrame = -Infinity;
   let pending = 0;
 
   const tick = (now: number) => {
     pending = 0;
-    if (now - last < every) {
+    if (now < nextFrame - early) {
       pending = realRequest(tick);
       return;
     }
-    last = now;
+    // after a pause (nothing queued, or a hidden page), start again from now, not catch up
+    nextFrame = now - nextFrame > every ? now + every : nextFrame + every;
     const due = queued;
     queued = new Map();
     for (const callback of due.values()) {
