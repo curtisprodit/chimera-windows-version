@@ -38,6 +38,13 @@ public static class Display {
 '@
   Write-Host "ChangeDisplaySettings: $([Display]::Set($Width, $Height)) (0 is success)"
 }
+# The runner's own console sits over the middle of the screen, and once took a click meant for
+# REAPER (into its text-select mode): out of the way.
+Add-Type -Namespace Win -Name Show -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);'
+Get-Process | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle -like '*hosted-compute-agent*' } | ForEach-Object {
+  [Win.Show]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null # SW_MINIMIZE
+  Write-Host "minimized: $($_.MainWindowTitle)"
+}
 Add-Type -AssemblyName System.Windows.Forms
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Write-Host "screen now: $($b.Width) x $($b.Height)"

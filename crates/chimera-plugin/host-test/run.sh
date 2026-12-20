@@ -134,6 +134,8 @@ run_reaper() { # formats, and a project to reopen instead of starting afresh
         editor-*) editor "${step#editor-}" ;;
         shot-*) shot "${step#shot-}" ;;
         click-play-*)
+          # in front first, as editor() does: on windows-2022 the runner's own console took this click
+          front
           read -r bx by bw bh <<<"$(bounds)" || true
           case "${bh:-}" in '' | *[!0-9]*) echo "no window to click" ;; *) click_tab "$PLAY_FROM_RIGHT" "$bx" "$by" "$bw" "$bh" ;; esac
           sleep 1
