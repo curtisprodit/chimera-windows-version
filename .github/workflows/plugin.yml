@@ -192,6 +192,9 @@ jobs:
       - name: Host test screenshots in the log
         if: always()
         run: |
+          echo "REAPER INI"; grep -a -i -E "audio|mode|dev|wasapi|dsound|waveout|asio|dummy|ks_|srate" "$(cygpath -u "$APPDATA")/REAPER/reaper.ini" | head -80 || true
+          echo "REAPER DUMMY STRINGS"; grep -a -o -E "[A-Za-z_0-9%= ]{0,30}[Dd]ummy[A-Za-z_0-9%= ]{0,30}" "/c/Program Files/REAPER (x64)/reaper.exe" | sort -u | head -60 || true
+          echo "REAPER WASAPI STRINGS"; grep -a -o -E "[a-z_0-9]{0,20}(wasapi|dsound|waveout)[a-z_0-9]{0,20}" "/c/Program Files/REAPER (x64)/reaper.exe" | sort -u | head -60 || true
           echo "EDITOR LOG"; cat "$RUNNER_TEMP/chimera-editor.log" 2>/dev/null || echo "(none)"
           for f in target/host-test/CLAP-open.jpg target/host-test/CLAP-beatbox.jpg target/host-test/CLAP-resized.jpg; do
             [ -e "$f" ] || continue
