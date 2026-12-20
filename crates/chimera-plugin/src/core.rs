@@ -17,7 +17,7 @@ use chimera::phonetics::Syllable;
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BeatStep, beat_ready, parse_beat};
 use chimera::phonetics::sing::LiveSyllable;
 use chimera::phonetics::syllables::lyrics_to_syllables;
-use chimera::voice::human_voice::{DEFAULT_SOURCE, HumanVoice, SCORE_GLIDE, SourcePatch, TELE_LABELS, VoiceTelemetry};
+use chimera::voice::human_voice::{DEFAULT_SOURCE, HumanVoice, SCORE_GLIDE, SourcePatch, TELE_LABELS, VoiceTelemetry, low_cpu_oversample_for, oversample_for};
 use serde::{Deserialize, Serialize};
 
 use crate::close_mic::CloseMic;
@@ -269,11 +269,19 @@ pub struct Settings {
     pub start_syllable: usize,
     pub speech: SpeechSettings,
     pub beat: BeatSettings,
+    /// simulate the airway at the lighter [`low_cpu_oversample_for`] rate: about half the CPU while
+    /// it sounds, and a slightly duller voice
+    pub low_cpu: bool,
+}
+
+/// How many times the airway is oversampled at this rate, as the Low CPU setting has it.
+pub fn oversample(sample_rate: f64, low_cpu: bool) -> usize {
+    if low_cpu { low_cpu_oversample_for(sample_rate) } else { oversample_for(sample_rate) }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { version: SETTINGS_VERSION, lyrics: DEFAULT_LYRICS.to_string(), body: BodyMix::MALE, mode: Mode::Sing, artic: ArticPatch::default(), tip_free: true, voiced: true, f0: 110.0, start_syllable: 0, speech: SpeechSettings::default(), beat: BeatSettings::default() }
+        Settings { version: SETTINGS_VERSION, lyrics: DEFAULT_LYRICS.to_string(), body: BodyMix::MALE, mode: Mode::Sing, artic: ArticPatch::default(), tip_free: true, voiced: true, f0: 110.0, start_syllable: 0, speech: SpeechSettings::default(), beat: BeatSettings::default(), low_cpu: false }
     }
 }
 
@@ -861,6 +869,7 @@ impl Core {
         frame.fresh = false;
         drop(frame);
 
+        engine.set_oversample(oversample(sample_rate, settings.low_cpu));
         engine.set_body(settings.body);
         let mut singer = Singer::new();
         singer.body = settings.body;

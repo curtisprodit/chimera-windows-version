@@ -57,17 +57,26 @@ pub struct Engine {
     beat: BeatPlayer,
     /// a creature playing instead of the human voice (whose clock then stands still)
     creature: Option<CreatureVoice>,
+    /// the human voice's oversampling, for the voices `set_body` makes
+    oversample: usize,
 }
 
 impl Engine {
     pub fn new(sample_rate: f64) -> Engine {
         crate::init();
         let body = BodyMix::MALE;
-        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None }
+        let oversample = oversample_for(sample_rate);
+        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body, oversample), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None, oversample }
     }
 
-    fn make_voice(fs: f64, body: BodyMix) -> HumanVoice {
-        let mut v = HumanVoice::new(fs, body.body(), oversample_for(fs));
+    /// How many times the airway is oversampled from the next [`Engine::set_body`] on (by default
+    /// [`oversample_for`] the sample rate).
+    pub fn set_oversample(&mut self, oversample: usize) {
+        self.oversample = oversample.max(1);
+    }
+
+    fn make_voice(fs: f64, body: BodyMix, oversample: usize) -> HumanVoice {
+        let mut v = HumanVoice::new(fs, body.body(), oversample);
         v.set_source(&SourcePatch::f0(default_f0(body)));
         v
     }
@@ -88,7 +97,7 @@ impl Engine {
     /// new body's default), posture, breath. Allocates (a new airway network).
     pub fn set_body(&mut self, body: impl Into<BodyMix>) -> VoiceInfo {
         let body: BodyMix = body.into();
-        let mut next = Self::make_voice(self.sample_rate, BodyMix::new(body.female, body.child));
+        let mut next = Self::make_voice(self.sample_rate, BodyMix::new(body.female, body.child), self.oversample);
         self.install_voice(&mut next, body)
     }
 
@@ -96,8 +105,13 @@ impl Engine {
     /// elsewhere. It has rendered a moment of silence, because a voice's first control step sizes
     /// some of its buffers.
     pub fn prepare_voice(sample_rate: f64, body: impl Into<BodyMix>) -> Box<HumanVoice> {
+        Self::prepare_voice_with(sample_rate, body, oversample_for(sample_rate))
+    }
+
+    /// [`Engine::prepare_voice`], oversampled this many times.
+    pub fn prepare_voice_with(sample_rate: f64, body: impl Into<BodyMix>, oversample: usize) -> Box<HumanVoice> {
         let body: BodyMix = body.into();
-        let mut voice = Box::new(Self::make_voice(sample_rate, BodyMix::new(body.female, body.child)));
+        let mut voice = Box::new(Self::make_voice(sample_rate, BodyMix::new(body.female, body.child), oversample.max(1)));
         voice.render(&mut [0.0; SUB_BLOCK]);
         voice
     }
@@ -111,6 +125,7 @@ impl Engine {
         core::mem::swap(&mut self.voice, voice);
         let prev = voice;
         self.body = body;
+        self.oversample = self.voice.m;
         let mut src = SourcePatch::from_source(&prev.source);
         src.f0 = Some(default_f0(body));
         self.voice.set_source(&src);

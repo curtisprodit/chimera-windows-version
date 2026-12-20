@@ -41,6 +41,8 @@ interface State {
   startError: string | null;
   /** the device couldn't keep up at 48 kHz: the voice runs at 32 kHz (see AudioEngine) */
   lightAudio: boolean;
+  /** the plugin's Low CPU setting */
+  lowCpu: boolean;
   /** the device can't keep up even so: the voice breaks up or goes silent */
   overloaded: boolean;
   /** the body shown; while the body pad is dragged it runs ahead of the voice (see previewBody) */
@@ -75,6 +77,7 @@ interface State {
   setBeatTempo: (v: { bpm?: number; swing?: number }) => void;
   setBeatPlaying: (on: boolean) => void;
   setBeatFollow: (on: boolean) => void;
+  setLowCpu: (on: boolean) => void;
   loadBeatPreset: (name: string) => void;
   beatHit: (id: string) => void;
   setMic: (on: boolean) => void;
@@ -161,6 +164,7 @@ export const useStore = create<State>((set, get) => ({
   starting: false,
   startError: null,
   lightAudio: false,
+  lowCpu: false,
   overloaded: false,
   body: PRESETS.male,
   source: { ...DEFAULT_SOURCE },
@@ -268,6 +272,10 @@ export const useStore = create<State>((set, get) => ({
   setBeatFollow: (on) => {
     set((s) => ({ beat: { ...s.beat, follow: on } }));
     engine.pluginFollowHost(on);
+  },
+  setLowCpu: (on) => {
+    set({ lowCpu: on });
+    engine.pluginLowCpu(on);
   },
   loadBeatPreset: (name) => {
     const p = BEAT_PRESETS.find((x) => x.name === name);

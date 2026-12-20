@@ -415,6 +415,11 @@ export class AudioEngine {
     ipc({ type: "followHost", on });
   }
 
+  /** The plugin's Low CPU setting: the airway simulated at the lighter rate. */
+  pluginLowCpu(on: boolean): void {
+    ipc({ type: "lowCpu", on });
+  }
+
   /** Route the voice through the close-mic chain (on) or straight to the output (off). */
   setMic(on: boolean): void {
     if (inPlugin) return ipc({ type: "mic", on });

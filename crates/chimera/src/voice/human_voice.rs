@@ -275,6 +275,15 @@ pub fn oversample_for(fs_out: f64) -> usize {
     js_max(1.0, (60000.0 / fs_out).floor() + 1.0) as usize
 }
 
+/// A lighter choice than [`oversample_for`], for a plugin's Low CPU setting: the smallest factor that
+/// puts the simulation at 44.1 kHz or more (1× at 44.1 and 48 kHz, half the work of 2×). Speech and
+/// sung vowels stay finite there for every body, within about 1.5 dB of 2× (tested), but it is under
+/// the 60 kHz above, so the tract's high sections are coarser and the top of the spectrum duller.
+/// The 32 kHz simulation that went NaN stays out of reach: 32 kHz output still runs at 2×.
+pub fn low_cpu_oversample_for(fs_out: f64) -> usize {
+    js_max(1.0, (44100.0 / fs_out).ceil()) as usize
+}
+
 impl HumanVoice {
     /// A voice rendering at `fs_out`, simulating at `fs_out · oversample`.
     pub fn new(fs_out: f64, body: HumanBody, oversample: usize) -> Self {

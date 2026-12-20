@@ -18,7 +18,7 @@ use nih_plug::params::internals::ParamPtr;
 use nih_plug::prelude::{GuiContext, Params};
 use serde::Deserialize;
 
-use crate::core::{MIN_SAMPLE_RATE, Mode, Shared, UiNote};
+use crate::core::{MIN_SAMPLE_RATE, Mode, Shared, UiNote, oversample};
 use crate::speech::{plan_lines, plan_pad};
 use crate::{ChimeraParams, g2p};
 
@@ -163,6 +163,8 @@ enum Command {
     BeatHit { id: String, note: Option<f64>, accent: Option<f64> },
     Mic { on: bool },
     FollowHost { on: bool },
+    /// the Low CPU setting (`Settings::low_cpu`): a new voice at the other rate
+    LowCpu { on: bool },
 }
 
 /// A response to a request.
@@ -404,7 +406,8 @@ impl Bridge {
                 }
                 let fs = shared.sample_rate();
                 if fs >= MIN_SAMPLE_RATE {
-                    shared.send_voice(Engine::prepare_voice(fs, body), body);
+                    let low_cpu = settings().low_cpu;
+                    shared.send_voice(Engine::prepare_voice_with(fs, body, oversample(fs, low_cpu)), body);
                 }
                 // what a line says depends on the airway saying it
                 let speech = settings().speech.clone();
@@ -500,6 +503,21 @@ impl Bridge {
             Command::FollowHost { on } => {
                 settings().beat.follow = on;
                 shared.edit(|p| p.follow_host = Some(on));
+            }
+            Command::LowCpu { on } => {
+                let body = {
+                    let mut s = settings();
+                    if s.low_cpu == on {
+                        return;
+                    }
+                    s.low_cpu = on;
+                    s.body
+                };
+                // built here, swapped in on the audio thread as a body change is
+                let fs = shared.sample_rate();
+                if fs >= MIN_SAMPLE_RATE {
+                    shared.send_voice(Engine::prepare_voice_with(fs, body, oversample(fs, on)), body);
+                }
             }
             Command::SayIpa { ipa } => {
                 let (body, rate) = {

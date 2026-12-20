@@ -3154,3 +3154,77 @@ fn glide_modes_defaults_play_speak_beatbox_and_body_switch() {
     let f_after = eng.voice().glottis.params.f0;
     assert!((f_after - f_before).abs() < 1.0 && f_after > 215.0, "Engine::install_voice must preserve smoothed bend: before={f_before:.1}, after={f_after:.1}");
 }
+
+// ---------------------------------------------------------------- Low CPU
+
+fn core_at(fs: f64, settings: &Settings, shared: &Shared) -> Core {
+    let prepared = Prepared::of(settings, shared);
+    shared.restart(fs);
+    let c = Core::new(fs, settings, &prepared, params(), shared);
+    shared.adopt(prepared);
+    c
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+}
+
+/// The lighter simulation is under the 60 kHz the engine otherwise keeps to (see
+/// `low_cpu_oversample_for`), so every body sings, speaks a beat and holds a vowel at both common
+/// rates without blowing up, about as loud as at the full rate.
+#[test]
+fn low_cpu_holds_for_every_body_and_mode() {
+    for fs in [44100.0, 48000.0] {
+        let s = fs as usize;
+        for (name, body) in [("male", BodyMix::MALE), ("female", BodyMix::FEMALE), ("child", BodyMix::CHILD)] {
+            let events: Vec<(usize, Event)> = vec![(1000, on(57)), (s / 2, off(57)), (s / 2 + 77, on(72)), (s, on(64)), (3 * s / 2, off(64)), (3 * s / 2 + 10, off(72)), (2 * s, on(48)), (3 * s, off(48))];
+            let mut loudness = [0.0; 2];
+            for (i, low_cpu) in [false, true].into_iter().enumerate() {
+                let shared = Shared::default();
+                let mut c = core_at(fs, &Settings { body, low_cpu, ..Default::default() }, &shared);
+                assert_eq!(c.engine().voice().m, if low_cpu { 1 } else { 2 }, "{name} at {fs}");
+                let out = run(&mut c, &shared, &events, 4 * s, |_| 512);
+                assert!(out.iter().all(|x| x.is_finite()) && !shared.faulted.load(Ordering::Relaxed), "{name} at {fs}, low CPU {low_cpu}: blew up");
+                loudness[i] = rms(&out);
+
+                // Beatbox's sounds (clicks, bursts, hisses) and Play's held vowel
+                let beat = Settings { body, low_cpu, mode: Mode::Beatbox, ..Default::default() };
+                let shared = Shared::default();
+                let mut c = core_at(fs, &beat, &shared);
+                shared.edit(|p| p.beat_playing = Some(true));
+                let out = run(&mut c, &shared, &[], 4 * s, |_| 512);
+                assert!(out.iter().all(|x| x.is_finite()) && peak(&out) > 0.01, "{name} at {fs}, low CPU {low_cpu}: the beat blew up or is silent");
+                let play = Settings { body, low_cpu, mode: Mode::Play, ..Default::default() };
+                let shared = Shared::default();
+                let mut c = core_at(fs, &play, &shared);
+                let out = run(&mut c, &shared, &[(0, on(60))], 2 * s, |_| 512);
+                assert!(out.iter().all(|x| x.is_finite()) && peak(&out) > 0.01, "{name} at {fs}, low CPU {low_cpu}: Play blew up or is silent");
+            }
+            let db = 20.0 * (loudness[1] / loudness[0]).log10();
+            println!("{name} at {fs}: low CPU {db:+.1} dB");
+            assert!(db.abs() < 3.0, "{name} at {fs}: low CPU is {db:+.1} dB from the full rate");
+        }
+    }
+}
+
+/// Switching it is a new voice, sent as a body change is, and a project keeps it.
+#[test]
+fn low_cpu_switches_while_playing_and_is_saved() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    run(&mut c, &shared, &[(0, on(60))], 4096, |_| 512);
+    shared.send_voice(Engine::prepare_voice_with(FS, BodyMix::MALE, chimera_plugin::core::oversample(FS, true)), BodyMix::MALE);
+    let out = run(&mut c, &shared, &[(0, on(62))], FS as usize, |_| 512);
+    assert_eq!(c.engine().voice().m, 1);
+    assert!(peak(&out) > 0.01 && out.iter().all(|x| x.is_finite()));
+    // a body change keeps the lighter rate
+    let mut e = Engine::new(FS);
+    e.set_oversample(1);
+    e.set_body(BodyMix::FEMALE);
+    assert_eq!(e.voice().m, 1);
+
+    let saved = serde_json::to_string(&Settings { low_cpu: true, ..Default::default() }).unwrap();
+    assert!(saved.contains("\"lowCpu\":true"), "{saved}");
+    let old: Settings = serde_json::from_str(&saved.replace(",\"lowCpu\":true", "")).unwrap();
+    assert!(!old.low_cpu, "a project from before the setting is at the full rate");
+}

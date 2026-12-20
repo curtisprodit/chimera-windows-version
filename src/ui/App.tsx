@@ -41,6 +41,8 @@ function TopBar() {
   const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
   const light = useStore((s) => s.lightAudio);
+  const lowCpu = useStore((s) => s.lowCpu);
+  const setLowCpu = useStore((s) => s.setLowCpu);
   const [load, setLoad] = useState(0);
   const [stopped, setStopped] = useState<string | null>(null);
   useEffect(() => {
@@ -89,6 +91,11 @@ function TopBar() {
             Engine load {Math.round(load * 100)} %{light && " · 32 kHz"}
           </span>
         ) : null}
+        {inPlugin && started && (
+          <Chip on={lowCpu} onClick={() => setLowCpu(!lowCpu)} title="Simulate the voice at a lighter rate: about half the CPU while it sounds, and a slightly duller top end">
+            Low CPU
+          </Chip>
+        )}
         {!inPlugin && (
           <a className="plugin-link" href="/plugin/" title="CHIMERA as a CLAP, VST3 and AU plugin for your DAW">
             Plugin
