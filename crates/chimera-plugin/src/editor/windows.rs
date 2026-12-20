@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
 use std::num::NonZeroIsize;
 use std::path::PathBuf;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,7 +15,11 @@ use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Win32Wind
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, KillTimer, SetTimer};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetClientRect, GetCursorPos, IsWindow, KillTimer, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_VISIBLE,
+};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebContext, WebView};
 
@@ -27,6 +31,48 @@ pub const HOST_SCALES: bool = true;
 
 /// How often the open editor looks at the host's window (ms): see [`Keep::following`].
 const FOLLOW_EVERY_MS: u32 = 100;
+
+/// The class of CHIMERA's own window inside the host's, NUL-terminated UTF-16.
+fn container_class() -> Vec<u16> {
+    "CHIMERA_EDITOR\0".encode_utf16().collect()
+}
+
+/// CHIMERA's own window, filling the host's, for the webview to hang off instead of the host's.
+///
+/// wry's WebView2, dropped, sends its parent `WM_USER + 0x65` (to unhook a subclass it only installs
+/// on a parent it isn't a child of: CHIMERA's case never installs it). In the host's window that
+/// number is the host's own: FL Studio 2026 crashed in its own window code, jumping to an address in
+/// its data, when the editor closed or reopened (showing the plugin, dropping MIDI on its channel,
+/// rerouting its mixer track). This window takes it instead and passes everything to DefWindowProcW,
+/// which also leaves nothing of CHIMERA's to call once the plugin is unloaded.
+fn container(parent: View, (w, h): (u32, u32)) -> Option<View> {
+    let class = container_class();
+    // SAFETY: a class with DefWindowProcW (registering twice just fails), and a child of a window
+    // the host keeps alive while the editor is open
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let mut wc: WNDCLASSEXW = zeroed();
+        wc.cbSize = size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(DefWindowProcW);
+        wc.hInstance = instance;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(0, class.as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, w.max(1) as i32, h.max(1) as i32, parent.get() as HWND, null_mut(), instance, null());
+        NonZeroIsize::new(hwnd as isize)
+    }
+}
+
+/// Size CHIMERA's window in the host's (physical pixels), if it has one.
+fn size_container(view: View, (w, h): (u32, u32)) {
+    let class = container_class();
+    // SAFETY: looks among the host window's children for ours, and resizes it if found
+    unsafe {
+        let inner = FindWindowExW(view.get() as HWND, null_mut(), class.as_ptr(), null());
+        if !inner.is_null() {
+            SetWindowPos(inner, null_mut(), 0, 0, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        }
+    }
+}
 
 /// The host's window.
 pub type View = NonZeroIsize;
@@ -118,6 +164,7 @@ pub fn follow(webview: &WebView, view: View, size: (u32, u32), scale: f64) {
     if w <= 1 || h <= 1 {
         return;
     }
+    size_container(view, (w, h));
     let _ = webview.set_bounds(Rect { position: PhysicalPosition::new(0, 0).into(), size: PhysicalSize::new(w, h).into() });
     let _ = webview.zoom(page_zoom(((w as f64 / scale).round() as u32, (h as f64 / scale).round() as u32)) * scale * 96.0 / monitor_dpi(view) as f64);
 }
@@ -169,6 +216,8 @@ fn fit_from_timer(timer: usize) {
 pub struct Keep {
     _context: WebContext,
     timer: usize,
+    /// CHIMERA's window in the host's (see [`container`]), destroyed after the webview
+    container: isize,
 }
 
 impl Keep {
@@ -198,6 +247,16 @@ impl Keep {
 
 impl Drop for Keep {
     fn drop(&mut self) {
+        // the webview is gone by now (`Open` drops it first), with its message to this window
+        if self.container != 0 {
+            // SAFETY: our own window, if the host hasn't destroyed it with its own
+            unsafe {
+                let hwnd = self.container as HWND;
+                if IsWindow(hwnd) != 0 {
+                    DestroyWindow(hwnd);
+                }
+            }
+        }
         if self.timer != 0 {
             // SAFETY: our own timer, killed on the thread that set it
             unsafe { KillTimer(null_mut(), self.timer) };
@@ -215,11 +274,17 @@ impl Drop for Keep {
 pub fn open(view: View, size: (u32, u32), scale: f64, bridge: Arc<Bridge>, webview: Rc<RefCell<Option<WebView>>>) -> Keep {
     let folder = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("CHIMERA").join("WebView2"));
     let mut context = WebContext::new(folder);
-    let built = super::build(view, size, &bridge, Some(&mut context));
+    let fill = match client(view) {
+        (w, h) if w > 1 && h > 1 => (w, h),
+        _ => ((size.0 as f64 * scale).round() as u32, (size.1 as f64 * scale).round() as u32),
+    };
+    // the webview in CHIMERA's own window; in the host's only if that couldn't be made
+    let inner = container(view, fill);
+    let built = super::build(inner.unwrap_or(view), size, &bridge, Some(&mut context));
     // wry turned the logical bounds into pixels by the monitor's DPI, not the host's scale
     if let Some(built) = &built {
         follow(built, view, size, scale);
     }
     *webview.borrow_mut() = built;
-    Keep { _context: context, timer: 0 }
+    Keep { _context: context, timer: 0, container: inner.map_or(0, |v| v.get()) }
 }

@@ -56,6 +56,12 @@ another scale for the editor (100 % on a 150 % monitor), so the zoom also undoes
 there, which the navigation handler allows. The screen that the window has to fit is the pointer's,
 because the host asks the size before there's a window.
 
+The webview hangs off CHIMERA's own child window (`CHIMERA_EDITOR`, DefWindowProcW), not the
+host's: wry's WebView2, dropped, sends its parent `WM_USER + 0x65`, a number a host may use for its
+own messages. FL Studio 2026 crashed in its own window code (access violation executing an address
+in FLEngine_x64.dll's data, no plugin in the call stack) when the editor was shown, MIDI was dropped on
+the channel or its mixer track rerouted; four crash logs, one call path.
+
 The page runs at no more than 24 frames a second (`src/ui/frameCap.ts`, from `attachToPlugin`):
 every canvas, the 3D head and the telemetry poll run on requestAnimationFrame, which a 144-360 Hz
 laptop screen fires several times as often as a Mac's, for nothing visible. In FL Studio on an
