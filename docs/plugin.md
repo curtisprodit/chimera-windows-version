@@ -56,6 +56,12 @@ another scale for the editor (100 % on a 150 % monitor), so the zoom also undoes
 there, which the navigation handler allows. The screen that the window has to fit is the pointer's,
 because the host asks the size before there's a window.
 
+The page runs at no more than 60 frames a second (`src/ui/frameCap.ts`, from `attachToPlugin`):
+every canvas, the 3D head and the telemetry poll run on requestAnimationFrame, which a 144-360 Hz
+laptop screen fires several times as often as a Mac's, for nothing visible. In FL Studio on an
+Alienware m17 R4 the open editor took ~25% of the whole CPU (HWiNFO: 40% open, 15% closed) and
+throttled the processor the voice runs on.
+
 The page's polls aren't the only thing that keeps the webview fitted to the host's window on Windows:
 a page that doesn't draw doesn't poll. FL Studio's CLAP host showed a blank editor where its VST3 host
 (through clap-wrapper) didn't, which fits a window attached before the host had sized it: filling a

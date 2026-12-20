@@ -6,6 +6,7 @@ import { engine } from "../audio/AudioEngine.ts";
 import { ARTIC_PARAMS, SOURCE_PARAMS, clearGestures, clipboardShortcuts, dbToVolume, gestureOpen, setRevision, type ArticParamMap } from "../audio/pluginBridge.ts";
 import { restTip, type ArticKey, type BeatStep, type BodyMix, type HumanArtic, type Syllable, type VoiceSource } from "../wasm/engine.ts";
 import { TELE_LABELS, decodeTelemetry } from "../worklet/telemetry.ts";
+import { capFrameRate } from "./frameCap.ts";
 import { clearPluginNotes, followPluginNote, roll, useSing } from "./singing.ts";
 import { followSpoken, useSpeech } from "./speech.ts";
 import { useStore } from "./store.ts";
@@ -227,6 +228,8 @@ function loop(): void {
 export async function attachToPlugin(): Promise<void> {
   // for the end-to-end test: what the piano roll holds isn't in the DOM
   (window as unknown as { __chimeraRoll: typeof roll }).__chimeraRoll = roll;
+  // before any loop starts: high-refresh screens would run them all several times as often
+  capFrameRate(60);
   document.documentElement.classList.add("plugin-page");
   clipboardShortcuts();
   // no timeout: there's no loop yet to try again, and a host busy loading a project may take a while
